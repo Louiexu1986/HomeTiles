@@ -906,7 +906,7 @@ LOCALE = {
     "default_time_format": 1,   # 24-hour
     "default_date_format": 3,   # YMD
     "hour_axis_suffix": ":00",
-    "short_date_pattern": "{M}月{d}日",
+    "short_date_pattern": "{m}{d}日",
     "weekday_names": ["星期日", "星期一", "星期二", "星期三", "星期四", "星期五", "星期六"],
     "timezone_group_labels": ["全球", "欧洲", "美洲", "非洲和中东", "亚洲", "大洋洲"],
     "timezone_labels": [
@@ -997,8 +997,8 @@ LOCALE = {
                            "没有匹配 “{query}” 的图标", "保留磁贴自身图标"],
     "month_names_in_date": ["1月", "2月", "3月", "4月", "5月", "6月",
                             "7月", "8月", "9月", "10月", "11月", "12月"],
-    "long_date_pattern": "{M}月{d}日",
-    "long_date_year_pattern": "{Y}年{M}月{d}日",
+    "long_date_pattern": "{M}{d}日",
+    "long_date_year_pattern": "{Y}年{M}{d}日",
     "keyboard_layout": 0,  # QWERTY
     "keyboard_letters": "",
     "energy_period_labels": ["年", "月", "周"],

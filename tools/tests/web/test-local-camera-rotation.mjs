@@ -359,6 +359,7 @@ const expected = {
   kStringsEs: ['Avanzado', 'Rotación', 'Intercambiar rojo y azul'],
   kStringsSk: ['Pokročilé', 'Otočenie', 'Zameniť červenú a modrú'],
   kStringsRu: ['Дополнительно', 'Поворот', 'Поменять красный и синий'],
+  kStringsZh: ['高级', '旋转', '交换红蓝'],
 };
 const tables = [...new Set([...i18n.matchAll(/\{&(kStrings\w+), &kLocale\w+\}/g)].map(match => match[1]))];
 assert.deepEqual([...tables].sort(), Object.keys(expected).sort(), 'Every registered language is checked');
