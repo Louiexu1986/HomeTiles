@@ -40,6 +40,8 @@ const expected = {
     'Nie je pripojené', 'Prístupový bod zapnutý', 'Dostupná aktualizácia'],
   kStringsRu: ['Экран', 'Яркость', 'Сон', 'Возврат домой', 'Поворот', 'Заставка', 'Запуск через', 'Звук', 'Громкость', 'Микрофон', 'Экран и звук', 'Сон %s',
     'Не подключено', 'Точка доступа вкл.', 'Доступно обновление'],
+  kStringsZh: ['屏幕', '亮度', '休眠', '返回首页', '旋转', '屏保', '开始于', '声音', '音量', '麦克风', '显示与声音', '休眠 %s',
+    '未连接', '热点已开启', '有可用更新'],
 };
 const struct = header.slice(header.indexOf('struct Strings {'), header.indexOf('\n};', header.indexOf('struct Strings {')));
 const fields = [...struct.replace(/\/\/[^\n]*/g, '').matchAll(/const char\*\s+(\w+);/g)].map(match => match[1]);
@@ -98,7 +100,7 @@ assert.match(screen, /case Category::Display:\s*return settings_model::sound_val
 assert.match(rawScreen, /case Category::Display:\s*return settings_model::sound_values\(\)\.speaker \? "monitor-speaker" : "monitor";/);
 const soundNames = {kStringsIt: 'Schermo e audio', kStringsEn: 'Display & Sound', kStringsDe: 'Anzeige & Ton', kStringsFr: '\u00c9cran et son',
   kStringsPl: 'Ekran i d\u017awi\u0119k', kStringsCs: 'Displej a zvuk', kStringsEs: 'Pantalla y sonido', kStringsSk: 'Displej a zvuk',
-  kStringsRu: '\u042d\u043a\u0440\u0430\u043d \u0438 \u0437\u0432\u0443\u043a'};
+  kStringsRu: '\u042d\u043a\u0440\u0430\u043d \u0438 \u0437\u0432\u0443\u043a', kStringsZh: '显示与声音'};
 const soundIndex = fields.indexOf('settings_display_sound');
 assert.ok(soundIndex > 0, 'settings_display_sound is a field');
 for (const table of tables) {

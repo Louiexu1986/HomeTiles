@@ -77,7 +77,7 @@ const timerIndex = fields.indexOf('audio_timer');
 assert.ok(timerIndex > 0 && fields[timerIndex + 1] === 'audio_timer_volume', 'both fields in the schema');
 const i18n = read('src/core/i18n/i18n.cpp');
 const tables = [...i18n.matchAll(/static const Strings (kStrings\w+) = \{\n([\s\S]*?)\n\};/g)];
-assert.equal(tables.length, 9, 'nine languages');
+assert.equal(tables.length, 10, 'ten languages');
 for (const [, name, body] of tables) {
   const values = [...body.matchAll(/^\s+"((?:[^"\\]|\\.)*)",?\s*(?:\/\/.*)?$/gm)].map((match) => match[1]);
   // Counted from the table's end: the Display page's Advanced texts follow

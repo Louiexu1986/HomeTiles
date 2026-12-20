@@ -100,7 +100,7 @@ for (const call of ui.matchAll(/lv_label_set_text(?:_fmt)?\([^,]+,\s*"([^"]*)"/g
 // The fields lead the schema, so every language's table starts with them.
 const i18n = read('src/core/i18n/i18n.cpp');
 const tables = [...i18n.matchAll(/static const Strings kStrings(\w+) = \{\n((?:\s+".*",\n){11})/g)];
-assert.equal(tables.length, 9, 'all nine languages carry the timer texts');
+assert.equal(tables.length, 10, 'all ten languages carry the timer texts');
 for (const [, lang, block] of tables) {
   const values = [...block.matchAll(/"(.*)",/g)].map((m) => m[1]);
   assert.equal(values.length, 11, lang);

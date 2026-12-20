@@ -230,7 +230,7 @@ assert.ok(first > 0 && last - first === 65, 'the page\'s 66 texts are one block'
 for (const label of labels) assert.ok(header.includes(`const char* ${label};`), `${label} is a Strings field`);
 const source = read('src/core/i18n/i18n.cpp');
 const starts = [...source.matchAll(/static const Strings kStrings(\w+) = \{\n/g)];
-assert.equal(starts.length, 9, 'all nine languages');
+assert.equal(starts.length, 10, 'all ten languages');
 const titles = new Set();
 for (const start of starts) {
   // The table's literals up to the page's block, in order.

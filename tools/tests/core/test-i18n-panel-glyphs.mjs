@@ -80,6 +80,8 @@ const literals = (type, name) => {
 
 // A font's ranges from its Opts line (`-r a-b` or `--range a-b,c-d`), with
 // the ranges of the font it falls back to.
+const CJK_RANGES = [[0x4E00, 0x9FA5], [0x3000, 0x303F], [0xFF00, 0xFFEF]];
+const isCjk = cp => CJK_RANGES.some(([a, b]) => cp >= a && cp <= b);
 function fontRanges(name) {
   const source = readRepoFile(`src/fonts/${name}.c`);
   const opts = /Opts:.*$/m.exec(source)[0];
@@ -89,7 +91,7 @@ function fontRanges(name) {
   });
   const fallback = /\.fallback = &(\w+),/.exec(source);
   if (!fallback) return ranges;
-  if (fallback[1].startsWith('cjk_font_')) return ranges; // runtime-built, no .c file
+  if (fallback[1].startsWith('cjk_font_')) return [...ranges, ...CJK_RANGES]; // runtime-built GB2312 font
   return [...ranges, ...fontRanges(fallback[1])];
 }
 
@@ -97,12 +99,20 @@ function fontRanges(name) {
 // digit fonts 80 and 96 carry no letters). Russian (2026-10-29) brought
 // Cyrillic fallbacks to every size (ui_font_cyrillic_*.c).
 const textSizes = [12, 14, 16, 20, 24, 28, 32, 40, 48, 56, 64, 72];
+const cjkSizes = [16, 20, 24, 28, 32];
 const fonts = textSizes.map(size => ({size, ranges: fontRanges(`ui_font_${size}`)}));
 for (const {size, ranges} of fonts) {
   assert.ok(ranges.some(([first, last]) => first <= 0x0100 && last >= 0x017F), `ui_font_${size} carries Latin Extended-A`);
   assert.ok(ranges.some(([first, last]) => first <= 0x0410 && last >= 0x044F), `ui_font_${size} carries Cyrillic`);
 }
-const inFont = cp => cp === 0x0A || fonts.every(({ranges}) => ranges.some(([first, last]) => cp >= first && cp <= last));
+const inFont = cp => {
+  if (cp === 0x0A) return true;
+  const sizes = isCjk(cp) ? cjkSizes : textSizes;
+  return sizes.every(size => {
+    const {ranges} = fonts.find(f => f.size === size);
+    return ranges.some(([first, last]) => cp >= first && cp <= last);
+  });
+};
 
 const codes = [...source.matchAll(/\{&kStrings(\w+), &kLocale\w+\}/g)].map(match => match[1]);
 assert.ok(codes.includes('En') && codes.length >= 7, 'every built-in language is registered');

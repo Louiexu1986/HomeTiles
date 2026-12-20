@@ -99,7 +99,7 @@ assert.match(handlers, /publish_state\(TopicKey::POPUP_AFTER_STAT,\s*sleepLabelF
 const expected = {
   De: ['Erweitert', 'Popup schließen'], En: ['Advanced', 'Close popup'], Fr: ['Avancé', 'Fermer le popup'],
   Pl: ['Zaawansowane', 'Zamknij popup'], Cs: ['Pokročilé', 'Zavřít popup'], Es: ['Avanzado', 'Cerrar popup'],
-  Sk: ['Rozšírené', 'Zavrieť popup'], Ru: ['Дополнительно', 'Закрыть окно'], It: ['Avanzate', 'Chiudi popup'],
+  Sk: ['Rozšírené', 'Zavrieť popup'], Ru: ['Дополнительно', 'Закрыть окно'], It: ['Avanzate', 'Chiudi popup'], Zh: ['高级', '关闭弹窗'],
 };
 const i18n = read('src/core/i18n/i18n.cpp');
 const tables = [...i18n.matchAll(/^static const Strings kStrings(\w+) = \{\n([\s\S]*?)\n\};/gm)];

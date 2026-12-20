@@ -108,7 +108,7 @@ assert.match(read('src/ui/tabs/settings/tab_settings.cpp'),
 const expected = {
   De: ['Standby', 'Zurück zu Home'], En: ['Sleep', 'Back to Home'], Fr: ['Veille', "Retour à l'accueil"],
   Pl: ['Uśpienie', 'Powrót do startu'], Cs: ['Uspání', 'Zpět domů'], Es: ['Reposo', 'Volver a inicio'],
-  Sk: ['Spánok', 'Späť domov'], Ru: ['Сон', 'Возврат домой'], It: ['Standby', 'Torna alla Home'],
+  Sk: ['Spánok', 'Späť domov'], Ru: ['Сон', 'Возврат домой'], It: ['Standby', 'Torna alla Home'], Zh: ['休眠', '返回首页'],
 };
 const i18n = read('src/core/i18n/i18n.cpp');
 const tables = [...i18n.matchAll(/^static const Strings kStrings(\w+) = \{\n([\s\S]*?)\n\};/gm)];

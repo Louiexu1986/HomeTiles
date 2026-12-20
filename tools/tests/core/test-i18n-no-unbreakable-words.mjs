@@ -24,6 +24,7 @@ for (const code of codes) {
   assert.ok(literals.length > 300, `${code}: strings found`);
   const long = literals
     .flatMap(text => text.split(/\s+|\\n|<br>/))
+    .flatMap(word => word.split(/([\u4E00-\u9FA5\u3000-\u303F\uFF00-\uFFEF])/).filter(Boolean))
     .filter(word => !/^https?:/.test(word) && [...word].length > kMaxWord);
   assert.deepEqual(long, [], `${code}: words longer than ${kMaxWord} characters cannot wrap`);
 }
