@@ -1,7 +1,11 @@
 #include "src/fonts/cjk_fonts.h"
 
+#include <Arduino.h>
 #include <string.h>
+#include <stdarg.h>
+#include <stdio.h>
 
+#include <LittleFS.h>
 #include <esp_partition.h>
 #include <esp_heap_caps.h>
 #include <esp_log.h>
@@ -32,6 +36,25 @@ uint32_t crc32(const uint8_t* data, size_t len) {
   uint32_t c = 0xFFFFFFFFu;
   for (size_t i = 0; i < len; i++) c = crc32_table[(c ^ data[i]) & 0xFF] ^ (c >> 8);
   return ~c;
+}
+
+// Diagnostic log: to serial and to /cjk.log in LittleFS, so the result can be
+// inspected without a serial console (Web Admin file manager or a raw read of
+// the spiffs partition).
+void cjk_log(const char* fmt, ...) {
+  char buf[160];
+  va_list ap;
+  va_start(ap, fmt);
+  vsnprintf(buf, sizeof(buf), fmt, ap);
+  va_end(ap);
+  Serial.printf("[cjk] %s\n", buf);
+  if (LittleFS.begin(false)) {
+    File f = LittleFS.open("/cjk.log", FILE_APPEND);
+    if (f) {
+      f.printf("%s\n", buf);
+      f.close();
+    }
+  }
 }
 
 // A font that never has a glyph: the safe default until the partition loads.
@@ -66,7 +89,6 @@ bool build_font(const uint8_t* base, const cjk_font_dir_t& dir, lv_font_t* out) 
   const uint8_t* dsc_src = sec + hdr.glyph_dsc_off;
   const uint8_t* cmap_src = sec + hdr.cmap_off;
 
-  // --- glyph descriptors (rebuild in PSRAM, explicit fields) ---
   auto* glyph_dsc = (lv_font_fmt_txt_glyph_dsc_t*)spiram_alloc(hdr.glyph_count * sizeof(lv_font_fmt_txt_glyph_dsc_t));
   if (!glyph_dsc) return false;
   for (uint32_t i = 0; i < hdr.glyph_count; i++) {
@@ -86,7 +108,6 @@ bool build_font(const uint8_t* base, const cjk_font_dir_t& dir, lv_font_t* out) 
     glyph_dsc[i].ofs_y = ofs_y;
   }
 
-  // --- character maps ---
   auto* cmaps = (lv_font_fmt_txt_cmap_t*)spiram_alloc(hdr.cmap_count * sizeof(lv_font_fmt_txt_cmap_t));
   if (!cmaps) { heap_caps_free(glyph_dsc); return false; }
   memset(cmaps, 0, hdr.cmap_count * sizeof(lv_font_fmt_txt_cmap_t));
@@ -123,7 +144,6 @@ bool build_font(const uint8_t* base, const cjk_font_dir_t& dir, lv_font_t* out) 
     }
   }
 
-  // --- fmt_txt descriptor ---
   static lv_font_fmt_txt_dsc_t font_dsc[CJK_FONT_COUNT];
   lv_font_fmt_txt_dsc_t& dsc = font_dsc[dir.size_px == 16 ? 0 : dir.size_px == 20 ? 1 : dir.size_px == 24 ? 2 : dir.size_px == 28 ? 3 : 4];
   memset(&dsc, 0, sizeof(dsc));
@@ -139,7 +159,6 @@ bool build_font(const uint8_t* base, const cjk_font_dir_t& dir, lv_font_t* out) 
   dsc.stride = dir.stride;
   dsc.are_glyphs_dynamic_loaded = false;
 
-  // --- public font ---
   out->dsc = &dsc;
   out->fallback = nullptr;
   out->user_data = nullptr;
@@ -180,53 +199,69 @@ lv_font_t cjk_font_32;
 }
 
 bool cjk_fonts_init() {
+  if (LittleFS.begin(false)) {
+    File f = LittleFS.open("/cjk.log", FILE_WRITE);  // fresh log per boot
+    if (f) f.close();
+  }
+
   const esp_partition_t* part = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, (esp_partition_subtype_t)0x40, "fonts");
   if (!part) {
-    ESP_LOGW(TAG, "no 'fonts' partition; Chinese glyphs disabled");
+    cjk_log("FAIL no 'fonts' partition");
     return false;
   }
-
-  const void* mapped = nullptr;
-  esp_partition_mmap_handle_t handle = 0;
-  if (esp_partition_mmap(part, 0, part->size, ESP_PARTITION_MMAP_DATA, &mapped, &handle) != ESP_OK) {
-    ESP_LOGW(TAG, "mmap failed");
-    return false;
-  }
-  const uint8_t* base = (const uint8_t*)mapped;
+  cjk_log("partition 'fonts' addr=0x%lx size=%lu", (unsigned long)part->address, (unsigned long)part->size);
 
   cjk_blob_header_t hdr;
-  memcpy(&hdr, base, sizeof(hdr));
+  if (esp_partition_read(part, 0, &hdr, sizeof(hdr)) != ESP_OK) {
+    cjk_log("FAIL header read");
+    return false;
+  }
   if (hdr.magic[0] != CJK_BLOB_MAGIC0 || hdr.magic[1] != CJK_BLOB_MAGIC1 ||
       hdr.magic[2] != CJK_BLOB_MAGIC2 || hdr.magic[3] != CJK_BLOB_MAGIC3) {
-    ESP_LOGW(TAG, "bad magic");
+    cjk_log("FAIL bad magic %02x%02x%02x%02x", hdr.magic[0], hdr.magic[1], hdr.magic[2], hdr.magic[3]);
     return false;
   }
   if (hdr.version != CJK_BLOB_VERSION) {
-    ESP_LOGW(TAG, "bad version %lu", (unsigned long)hdr.version);
+    cjk_log("FAIL version %lu != %d", (unsigned long)hdr.version, CJK_BLOB_VERSION);
     return false;
   }
   if (hdr.total_size > part->size) {
-    ESP_LOGW(TAG, "total_size %lu exceeds partition %lu", (unsigned long)hdr.total_size, (unsigned long)part->size);
+    cjk_log("FAIL total_size %lu > part %lu", (unsigned long)hdr.total_size, (unsigned long)part->size);
     return false;
   }
+
+  // Load the whole blob into PSRAM (esp_partition_read is the codebase's
+  // proven path; avoids mmap/cache questions on ESP32-P4).
+  uint8_t* base = spiram_alloc(hdr.total_size);
+  if (!base) {
+    cjk_log("FAIL PSRAM alloc %lu", (unsigned long)hdr.total_size);
+    return false;
+  }
+  if (esp_partition_read(part, 0, base, hdr.total_size) != ESP_OK) {
+    cjk_log("FAIL blob read");
+    return false;
+  }
+
   uint32_t crc = crc32(base + 24, hdr.total_size - 24);
   if (crc != hdr.crc32) {
-    ESP_LOGW(TAG, "crc mismatch (blob 0x%lx, calc 0x%lx)", (unsigned long)hdr.crc32, (unsigned long)crc);
+    cjk_log("FAIL crc blob=0x%lx calc=0x%lx", (unsigned long)hdr.crc32, (unsigned long)crc);
     return false;
   }
+  cjk_log("header OK: fonts=%lu total=%lu crc OK", (unsigned long)hdr.font_count, (unsigned long)hdr.total_size);
 
   bool all = true;
   for (uint32_t i = 0; i < hdr.font_count; i++) {
     cjk_font_dir_t dir;
     memcpy(&dir, base + CJK_HEADER_BYTES + i * CJK_DIR_ENTRY_BYTES, sizeof(dir));
     lv_font_t* f = font_for_size(dir.size_px);
-    if (!f) { all = false; continue; }
+    if (!f) { all = false; cjk_log("SKIP unknown size %u", dir.size_px); continue; }
     if (!build_font(base, dir, f)) {
-      ESP_LOGW(TAG, "failed to build %dpx font", dir.size_px);
       all = false;
+      cjk_log("FAIL build %upx", dir.size_px);
     } else {
-      ESP_LOGI(TAG, "loaded %dpx CJK font (%u glyphs)", dir.size_px, dir.glyph_count);
+      cjk_log("loaded %upx (%u glyphs)", dir.size_px, dir.glyph_count);
     }
   }
+  cjk_log("DONE all=%d", all ? 1 : 0);
   return all;
 }
