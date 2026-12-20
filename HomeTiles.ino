@@ -25,6 +25,7 @@
 #include "src/core/firmware/firmware_version.h"
 #include "src/core/firmware/github_update.h"
 #include "src/core/display/lvgl_tick_service.h"
+#include "src/fonts/cjk_fonts.h"
 #include "src/devices/guition_esp32_4848s040/s3_diagnostics.h"
 #include "src/ui/ui_manager.h"
 #include "src/ui/shared/ui_theme.h"
@@ -883,6 +884,11 @@ void setup() {
   Serial.println("[Setup] Display OK");
   log_memory_status("after-display");
   Serial.flush();
+
+  // Load CJK fallback fonts from the dedicated `fonts` flash partition. Safe
+  // by default: when the partition is absent it logs and disables Chinese
+  // glyphs, falling back to the previous Latin/Cyrillic-only rendering.
+  cjk_fonts_init();
 #if defined(DEVICE_WAVESHARE_TOUCH_LCD_X) || \
     defined(DEVICE_ELECROW_CROWPANEL_10_1) || \
     defined(DEVICE_M5STACKS_TAB5) || \

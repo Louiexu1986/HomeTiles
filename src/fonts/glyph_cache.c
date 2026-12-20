@@ -17,9 +17,11 @@
 // The P4 has 32 MB PSRAM; the S3's 8 MB hold half. When the cache is full
 // every glyph is dropped and unpacked again on its next use, as without it.
 #if !defined(ESP_PLATFORM) || defined(CONFIG_IDF_TARGET_ESP32P4)
-#define GLYPH_CACHE_BYTES (512u * 1024u)
-#define GLYPH_CACHE_ENTRIES 1024u
-#define GLYPH_CACHE_SLOTS 2048u  // hash slots, a power of two above twice the entries
+// CJK fallback adds five more bitmap fonts; a larger cache keeps whole pages of
+// decompressed CJK glyphs resident (P4 boards have 32 MB PSRAM).
+#define GLYPH_CACHE_BYTES (2u * 1024u * 1024u)
+#define GLYPH_CACHE_ENTRIES 4096u
+#define GLYPH_CACHE_SLOTS 8192u  // hash slots, a power of two above twice the entries
 #else
 // 1024 glyphs since b712 (512 before): eight languages' letters in five text
 // sizes plus the icons can pass 512, and a full table drops every glyph.
