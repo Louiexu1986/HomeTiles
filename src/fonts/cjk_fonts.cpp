@@ -180,7 +180,7 @@ lv_font_t cjk_font_32;
 }
 
 bool cjk_fonts_init() {
-  const esp_partition_t* part = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, 0x40, "fonts");
+  const esp_partition_t* part = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, (esp_partition_subtype_t)0x40, "fonts");
   if (!part) {
     ESP_LOGW(TAG, "no 'fonts' partition; Chinese glyphs disabled");
     return false;
