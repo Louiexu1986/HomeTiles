@@ -48,9 +48,9 @@ const cache = read('src/fonts/glyph_cache.c');
 assert.ok(cache.includes('heap_caps_malloc(sizeof(glyph_cache_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)'),
   'the cache lives in PSRAM, never in the internal draw memory');
 assert.ok(cache.includes('#if !defined(ESP_PLATFORM) || defined(CONFIG_IDF_TARGET_ESP32P4)') &&
-  cache.includes('#define GLYPH_CACHE_BYTES (512u * 1024u)') && cache.includes('#define GLYPH_CACHE_ENTRIES 1024u') &&
-  cache.includes('#define GLYPH_CACHE_BYTES (384u * 1024u)') && cache.split('#define GLYPH_CACHE_ENTRIES 1024u').length === 3,
-  'the cache is bounded; the S3 keeps as many glyphs in less room (b712: 512 entries filled up)');
+  cache.includes('#define GLYPH_CACHE_BYTES (2u * 1024u * 1024u)') && cache.includes('#define GLYPH_CACHE_ENTRIES 4096u') && cache.includes('#define GLYPH_CACHE_SLOTS 8192u') &&
+  cache.includes('#define GLYPH_CACHE_BYTES (384u * 1024u)') && cache.includes('#define GLYPH_CACHE_ENTRIES 1024u') && cache.includes('#define GLYPH_CACHE_SLOTS 2048u'),
+  'the cache is bounded; the S3 keeps fewer entries in less room (P4 enlarged for CJK)');
 assert.ok(cache.includes('s_hit.data = s_cache->bytes + e->offset;') && cache.includes('return &s_hit;') &&
   !/memcpy\(draw_buf->data/.test(cache), 'a kept glyph is handed out without a copy');
 assert.ok(cache.includes('if (g_dsc->req_raw_bitmap || !draw_buf || !g_dsc->gid.index || !ready()) {'),

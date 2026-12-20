@@ -88,7 +88,9 @@ function fontRanges(name) {
     return [first, last ?? first];
   });
   const fallback = /\.fallback = &(\w+),/.exec(source);
-  return fallback ? [...ranges, ...fontRanges(fallback[1])] : ranges;
+  if (!fallback) return ranges;
+  if (fallback[1].startsWith('cjk_font_')) return ranges; // runtime-built, no .c file
+  return [...ranges, ...fontRanges(fallback[1])];
 }
 
 // Every text size of ui_font_for_size must carry a character (the clock

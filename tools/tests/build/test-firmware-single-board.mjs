@@ -49,7 +49,7 @@ for (const step of steps) {
   if (name === 'Archive private debug symbols') {
     assert.equal(
       condition,
-      "((startsWith(github.ref, 'refs/tags/') || inputs.repair_s3_release) && matrix.publish && (!inputs.repair_s3_release || matrix.rx_variant == 'native-s3')) || (inputs.board != '' && inputs.board == matrix.key)",
+      "(startsWith(github.ref, 'refs/tags/') || inputs.repair_s3_release) && matrix.publish && (!inputs.repair_s3_release || matrix.rx_variant == 'native-s3')",
     );
     // A test run files its symbols under its own run id, never under a tag.
     assert.match(step, /RELEASE_TAG: \$\{\{ inputs\.repair_s3_release \|\| \(inputs\.board != '' && format\('test-run-\{0\}', github\.run_id\)\) \|\| github\.ref_name \}\}/);
