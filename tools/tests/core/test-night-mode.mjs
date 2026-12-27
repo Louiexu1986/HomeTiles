@@ -240,7 +240,7 @@ for (const icon of ['weather-night', 'clock-start', 'clock-outline', 'brightness
 }
 const i18n = read('src/core/i18n/i18n.cpp');
 const tables = [...i18n.matchAll(/^static const Strings kStrings(\w+) = \{\n([\s\S]*?)\n\};/gm)];
-assert.equal(tables.length, 9, 'every language');
+assert.equal(tables.length, 10, 'every language');
 const expected = {De: ['Nachtmodus', 'Normal', 'Dunkler', 'Aus', 'Beginn', 'Ende', 'Bei Berührung', 'Dunkel nach'],
   En: ['Night mode', 'Normal', 'Dimmed', 'Off', 'Start', 'End', 'On touch', 'Dark after']};
 for (const [, code, body] of tables) {

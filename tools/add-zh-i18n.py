@@ -26,7 +26,7 @@ en = extract_strings_block('kStringsEn')
 print('English kStringsEn count:', len(en))
 print('Chinese ZH count:', len(ZH))
 assert len(ZH) == len(en), 'ZH count mismatch'
-assert len(ZH) == 830, 'expected 830'
+assert len(ZH) == 848, 'expected 848'
 
 # --- Verify format specifiers are preserved (rough check) ---
 def specs(s):
@@ -154,7 +154,7 @@ arr_len('calendar_labels', 25)
 arr_len('month_names', 12)
 arr_len('vacuum_labels', 17)
 arr_len('vacuum_states', 8)
-arr_len('power_flow_labels', 9)
+arr_len('power_flow_labels', 14)
 arr_len('entity_picker_labels', 11)
 arr_len('entity_kind_labels', 24)
 arr_len('icon_picker_labels', 6)
