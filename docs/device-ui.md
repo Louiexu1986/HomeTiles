@@ -19,14 +19,18 @@ screen-home | | Home page of a 10-inch panel with numbers on its parts
 | --- | --- |
 | Tap a tile | Opens its [popup](#popups) or switches it |
 | Hold a tile | Does the other one, if the tile can do both |
-| Swipe sideways | Turns the page. In a folder, a swipe to the right goes back |
-| Swipe up from the bottom edge | Goes Home. On Home it opens the [screensaver](screensaver.md) |
+| Swipe sideways | Turns the page. In a folder and in Settings, a swipe to the right goes back |
+| Swipe up from the bottom edge | Goes one level up, like on a phone: a popup or Settings closes, a folder leads back to its page, a page to Home. On Home it opens the [screensaver](screensaver.md) |
 | Swipe down from the head bar | Left half: the overview of all pages. Right half: the [status card](#status-card) |
 | Swipe a popup to the right | Closes it |
 
 <a id="edge-swipes"></a>
 
-Whether a tap or a long press opens the popup, you choose for every tile in the Web Admin under **Open popup**. The left, right and bottom edge can do something else, too: see [Global](web-admin.md#global-settings).
+In the classic layout, which has no head bar, a swipe from the top edge opens Settings and one from the left edge goes back.
+
+If you'd rather only tap, switch off **Swipe gestures** in the Web Admin under [Global](web-admin.md#global-settings).
+
+Whether a tap or a long press opens the popup, you choose for every tile in the Web Admin under **Open popup**.
 
 <a id="head-bar-and-pages"></a>
 
@@ -110,7 +114,7 @@ screen-settings-display | On panels with a speaker the page is called Display & 
 - **Rotation** turns the picture, in quarter turns or upside down, whatever the panel can do.
 - **Advanced:** **Back to Home** returns to the first page after a time, **Close popup** closes an open one.
 - **Night mode** makes the screen dimmer or turns it off between two times. A touch or a new message brightens it for a while; on a dimmed screen the first touch does only that.
-- **Swipe animation** lets the page follow your finger. Folders and Settings are pushed off to the side when you swipe back. On a new panel it is off.
+- **Swipe animation** lets the page follow your finger. Folders and Settings are pushed off to the side when you swipe back. It is on from the start; a panel that already had the switch keeps it as it is.
 
 **Never** switches a time off.
 
@@ -124,7 +128,7 @@ The connected network, the networks around, and Ethernet on panels that have it.
 screen-settings-localization | Localization | Settings page with language, time zone, time format, date format and keyboard
 :::
 
-Languages: English, German, French, Polish, Czech, Slovak, Spanish, Italian and Russian. The time zone **Automatic** is the one of Home Assistant. The keyboard follows the language. The key beside **?123** shows its special letters, and holding a letter offers its accents.
+Languages: English, German, French, Polish, Czech, Slovak, Spanish, Italian and Russian. The time zone **Automatic** is the one of Home Assistant. The time comes from time servers on the internet, and from Home Assistant when the panel cannot reach them. The keyboard follows the language. The key beside **?123** shows its special letters, and holding a letter offers its accents.
 
 ### System { #system }
 

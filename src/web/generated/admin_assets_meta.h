@@ -8,22 +8,22 @@ namespace web_admin_assets_generated {
 // The readable Admin JS and CSS are formatted only during host generation.
 
 inline constexpr char kAdminCssPath[] =
-    "/assets/admin.1f34ed3f73fc.css";
+    "/assets/admin.3e00fc193b04.css";
 inline constexpr char kAdminCssEtag[] =
-    "\"cc79164b7baa6a41345255e1ccfafe37d741b09ecf18d73b5ca39be3e2a3920d\"";
+    "\"2682436197ec99fe40a49e07df087d44cecaf21f23cea3e8dc527bc2e9f495c8\"";
 inline constexpr char kAdminCssContentType[] =
     "text/css; charset=utf-8";
-inline constexpr size_t kAdminCssSourceSize = 158995;
-inline constexpr size_t kAdminCssGzipSize = 27081;
+inline constexpr size_t kAdminCssSourceSize = 159740;
+inline constexpr size_t kAdminCssGzipSize = 27198;
 
 inline constexpr char kAdminJsPath[] =
-    "/assets/admin.79ce67cf4b7a.js";
+    "/assets/admin.19d273befa26.js";
 inline constexpr char kAdminJsEtag[] =
-    "\"c05e5701b4d02ed9a5c94f1312be750460f8eddbb5d8b4faa9759039a2836518\"";
+    "\"bee679d0b70d30b105a02133786734d881d10cb7b09e7e1fb2baac5792ff6730\"";
 inline constexpr char kAdminJsContentType[] =
     "application/javascript; charset=utf-8";
-inline constexpr size_t kAdminJsSourceSize = 866822;
-inline constexpr size_t kAdminJsGzipSize = 207273;
+inline constexpr size_t kAdminJsSourceSize = 878926;
+inline constexpr size_t kAdminJsGzipSize = 210856;
 
 inline constexpr char kAdminAuthJsPath[] =
     "/assets/auth.30f8c27a905b.js";

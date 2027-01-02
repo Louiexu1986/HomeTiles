@@ -18,6 +18,8 @@ Every panel is a device in Home Assistant, with its own entities. Use them in au
 | **Screensaver Brightness** | `light` | The brightness while the screensaver shows |
 | **Screensaver After**, **Display Standby After** | `select` | The time without a touch until then. **Never** switches it off. |
 | **Back to Home After**, **Close Popup After** | `select` | The time without a touch until the panel goes Home or closes a popup |
+| **Night Mode** | `select`, `time`, `number` | The [night mode](device-ui.md#display) with its times, brightness and the time until the screen is dark again |
+| **Take screenshot**, **Screenshot** | `button`, `image` | Takes a picture of what the panel shows, and keeps the last one |
 
 Panels with a camera, a speaker, a microphone or wired [hardware](hardware-io.md) have more; they are described below.
 
@@ -135,6 +137,56 @@ Replace the entities with your own.
         target:
           entity_id: switch.hall_panel_display_standby
     ```
+
+## Let Claude build your pages { #assistant }
+
+Claude, ChatGPT and other AI apps can build and change the panel's pages through Home Assistant. Say "Make a page for the living room with the lights, the heating and the Sonos", and it is on the panel a moment later. "A bit wider", "move the lamp to Lights" and "take that back" work too.
+
+You need v0.9.14 or later on the panel and for the Bridge, a panel connected directly to the Bridge, and an administrator account in Home Assistant. You set it up once:
+
+1. **Allow it on the panel.** In the panel's Web Admin, open **Settings > System** and switch on **Allow setup from Home Assistant** under **Security**. It is off from the start, and every panel has its own switch.
+2. **Copy the address.** In Home Assistant, open **Settings > System > AI**. If the **Model Context Protocol** card shows **Enable**, select it. Then copy the address of **HomeTiles** under **Individual URLs**. With this one, the app can set up your panels, but it cannot control anything else in your home.
+3. **Connect your AI app** with that address, as shown below, and sign in to Home Assistant when it asks.
+4. **Say what you want.** For a first try: "What is on my panel?"
+
+??? example "Claude, on the website or in the app"
+    Claude connects from the internet, so your Home Assistant has to be reachable from outside.
+
+    1. Open **Connectors** in Claude's settings and select **Add > Add custom connector**.
+    2. Enter `HomeTiles` as the name, paste the address and select **Add**.
+    3. Choose **Sign in now** and **Use Claude's published identity**, and select **Add**.
+    4. Select **Connect** and log in to Home Assistant.
+
+??? example "ChatGPT"
+    ChatGPT's website connects from the internet as well, so your Home Assistant has to be reachable from outside.
+
+    1. Open **Plugins** in ChatGPT, on the website or in the desktop app's settings, and add an MCP server.
+    2. Enter `HomeTiles` as the name, paste the address and choose **OAuth** for the authentication.
+    3. Create the plugin, select **Continue to Home Assistant** and log in.
+
+??? example "Claude Code, only in your home network"
+    Home Assistant does not have to be reachable from outside for this. Create a long-lived access token in your Home Assistant profile under **Security**, then:
+
+    ```bash
+    claude mcp add --transport http hometiles http://homeassistant.local:8123/api/mcp/hometiles --header "Authorization: Bearer YOUR_TOKEN"
+    ```
+
+The names of buttons in these apps change now and then; Home Assistant keeps [its own guide](https://www.home-assistant.io/integrations/mcp_server/) for them.
+
+**What it finds.** The assistant finds your entities by name, room or device. With a [Web Admin password](web-admin.md#web-admin-password) these are all of them, without one only those you [released in the Bridge](bridge.md#entities).
+
+**What it can do.** It knows every tile type with its sizes and options, and gets a few rules for a tidy page. When a tile gets a new place or grows, the others make room, as when you drag it in the Web Admin. A whole page goes to the panel in one step, and "take that back" undoes one change after the other. It can also set the panel's brightness, standby, screensaver, theme, rotation and night mode, and take a screenshot. An app in your home network, like Claude Code, can look at that picture itself.
+
+**What it cannot do.** It does not reach passwords, the network, files or updates, and only an administrator of Home Assistant can use it.
+
+The same is there as actions for your automations and scripts:
+
+| Action | What it does |
+| --- | --- |
+| **Read the dashboard** | The pages, or one page with its tiles and free places |
+| **Add or change a tile**, **Move a tile**, **Delete a tile** | One tile at a time; tiles in its way make room, the other pages stay as they are |
+| **Undo the last change** | Step by step, up to 20 changes back |
+| **Export the dashboard**, **Import a dashboard** | The same file as the [backup](web-admin.md#import-export) in the Web Admin, for a panel with the same screen |
 
 ## Voice assistant { #voice-assistant }
 

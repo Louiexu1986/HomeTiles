@@ -140,16 +140,23 @@ tile-power-flow | The sun supplies the home and charges the battery | Power flow
 - Choose a power sensor for each node. A node without a sensor stays hidden. A **Battery charge** sensor adds the percentage.
 - Grid and battery can take **one sensor** for both directions. It must be **positive** when you draw power from the grid and when the battery discharges. If yours counts the other way, switch on **Invert sign**.
 - If you have a sensor of its own for each direction, switch on **Two sensors** and choose both: **Grid import** and **Grid export**, **Discharge power** and **Charge power**.
+- **Add consumer** shows up to five devices behind the home, for example a heat pump or a wallbox. They are a part of the home's power, and what they don't measure stays in the home's value. The tile then needs to be at least 3 cells wide and grows by itself if there is room beside it. With 4 cells it also shows the names.
 - **Show title and icon** adds a head, **Show card** the card behind the nodes.
+
+::: tiles
+tile-power-flow-consumers | With three consumers | Power flow tile with a heat pump, a washer and a fridge behind the home
+:::
 
 ### Weather { #weather }
 
-Shows a `weather` entity: the weather now and as many days as fit the width.
+Shows a `weather` entity: the weather now, and as many of the next days or hours as fit the width. The forecast needs 1.5 cells of height.
 
 ::: tiles
-tile-weather | 2 × 2 | Weather tile with four days
+tile-weather | Days | Weather tile with four days
+tile-weather-hours | Hours | Weather tile with the next four hours, their temperature and chance of rain
 :::
 
+- **Forecast:** **Days** with the highest and lowest temperature, or **Hours** with the temperature and the chance of rain. The hours are the ones your weather service has, for some every three or six; a service without any shows the days.
 - **Colored weather icons:** off keeps white outlines.
 - **Temperature sensor** and **Humidity sensor:** show your own outdoor sensors instead of the weather service's current values, as in `21.5 °C · 64 %`. The forecast stays.
 
@@ -342,7 +349,7 @@ popup-datetime | Popup | Date/Time popup with rollers for hours, minutes and sec
 
 ### Media { #media }
 
-Shows a `media_player` with cover, title and controls. It needs at least 2 × 2 cells. With **From cover**, tile and icon take the colors of the cover.
+Shows a `media_player` with cover, title and controls. It needs at least 2 × 1.5 cells. With **From cover**, tile and icon take the colors of the cover.
 
 ::: tiles
 tile-media | Playing | Media tile with cover, title and controls
@@ -350,7 +357,7 @@ tile-media-volume | Volume on the tile | Media tile with its volume bar open
 tile-media-more | More buttons | Media tile with stop, shuffle and repeat
 :::
 
-- **Also on the tile:** **Volume** adds the speaker on the left, **More buttons** the **⋯** on the right with on/off, stop, shuffle and repeat.
+- **Also on the tile:** **Volume** adds the speaker on the left, **More buttons** the **⋯** on the right with on/off, stop, shuffle and repeat. Both need two cells of height.
 - **Popup:** **Cover left** or **Cover centered**.
 
 **Popup:** cover, position, controls and volume. Only what the player offers appears. The first two thirds of the volume bar cover 0 to 30 %, where most listening happens. The **⋯** opens on/off and stop, and up to three lists:
@@ -383,12 +390,18 @@ Choose the **Source**:
 - **Rain radar:** your home, a zone, a town or coordinates. There is nothing else to set up.
 - **Webcam:** the address of a webcam, see [below](#add-a-webcam).
 
-Then:
+**Button** adds a scene, script or button to an entry, for example the door opener. It stands at the bottom right of the popup.
 
-- **Show:** the **Picture** on the tile, **Live** video, or only the icon. **Scaling** fits the picture into the tile, **Circle and title** makes them dark or light and lets the picture through.
-- **Tap opens:** the **Popup**, or the **Full screen** at once.
+Under **Tile**, choose what the tile itself shows:
+
+- **Show:** the **Picture**, **Live** video, or only the icon. **Refresh** sets how many seconds pass between two pictures, 3 to 60.
 - **Tile shows:** a fixed entry, or the one last chosen in the popup.
-- **Button:** a scene, script or button for this entry, for example the door opener. It stands at the bottom right of the popup.
+- **Scaling** fits the picture into the tile, **Circle and title** makes them dark or light and lets the picture through.
+
+Under **Popup and full screen**, choose what a tap opens:
+
+- **Tap opens:** the **Popup**, or the **Full screen** at once.
+- **Show:** **Live** video, or a **Picture** every few seconds with its own **Refresh**, for example for a webcam. This saves your Home Assistant computer a lot of work and needs the Bridge v0.9.14.
 
 ::: popups
 popup-camera | A door camera with a button | Camera popup with a button Open door
@@ -397,7 +410,7 @@ popup-radar | Rain radar of the last two hours | Rain radar popup with the time 
 
 **Live** is there for cameras of Home Assistant and plays while the tile is on the screen, with up to 15 pictures per second. On an ESP32-S3 a large tile gets fewer. Every live tile gives your Home Assistant computer some work.
 
-In the popup and in full screen, ESP32-P4 panels play up to 30 frames per second, ESP32-S3 panels about 15. A doorbell can open a camera by itself, see [Open a view from an automation](home-assistant.md#open-a-view). No picture? See [Troubleshooting](faq.md#no-camera-video).
+In the popup and in full screen, ESP32-P4 panels play up to 30 frames per second. ESP32-S3 panels reach about 15 in the popup and about 25 in full screen, those with more than 480 x 480 pixels fewer. A doorbell can open a camera by itself, see [Open a view from an automation](home-assistant.md#open-a-view). No picture? See [Troubleshooting](faq.md#no-camera-video).
 
 #### Add a webcam { #add-a-webcam }
 

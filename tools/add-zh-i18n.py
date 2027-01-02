@@ -26,7 +26,7 @@ en = extract_strings_block('kStringsEn')
 print('English kStringsEn count:', len(en))
 print('Chinese ZH count:', len(ZH))
 assert len(ZH) == len(en), 'ZH count mismatch'
-assert len(ZH) == 848, 'expected 848'
+assert len(ZH) == 845, 'expected 845'
 
 # --- Verify format specifiers are preserved (rough check) ---
 def specs(s):
@@ -65,7 +65,7 @@ L.append('    ' + cstr(LOCALE['weather_today_button']) + ',')
 L.append('    ' + arr(LOCALE['weather_weekdays_short']) + ',')
 L.append('    ' + arr(LOCALE['weather_months_short']) + ',')
 L.append('    ' + arr(LOCALE['weather_conditions']) + ',')
-L.append('    ' + arr(LOCALE['weather_sensor_labels']) + ',')
+L.append('    ' + arr(LOCALE['weather_tile_labels']) + ',')
 L.append('    ' + cstr(LOCALE['tile_type_climate']) + ',')
 L.append('    ' + cstr(LOCALE['climate_entity']) + ',')
 L.append('    ' + cstr(LOCALE['climate_target_temperature']) + ',')
@@ -133,7 +133,7 @@ def arr_len(name, expected):
 arr_len('weather_weekdays_short', 7)
 arr_len('weather_months_short', 12)
 arr_len('weather_conditions', 15)
-arr_len('weather_sensor_labels', 3)
+arr_len('weather_tile_labels', 6)
 arr_len('climate_states', 17)
 arr_len('climate_value_labels', 3)
 arr_len('climate_control_labels', 5)
@@ -154,7 +154,7 @@ arr_len('calendar_labels', 25)
 arr_len('month_names', 12)
 arr_len('vacuum_labels', 17)
 arr_len('vacuum_states', 8)
-arr_len('power_flow_labels', 14)
+arr_len('power_flow_labels', 16)
 arr_len('entity_picker_labels', 11)
 arr_len('entity_kind_labels', 24)
 arr_len('icon_picker_labels', 6)

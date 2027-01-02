@@ -8,19 +8,29 @@
 #include <Arduino_GFX_Library.h>
 #include <esp_lcd_panel_ops.h>
 #include <esp_lcd_panel_rgb.h>
+#include <esp_private/periph_ctrl.h>
 #include <esp_timer.h>
+#include <hal/lcd_ll.h>
 #include <rom/cache.h>
 
+#include "src/core/diagnostics/crash_log.h"
+#include "src/core/firmware/firmware_version.h"
+#include "src/devices/common/changed_copy.h"
 #include "src/devices/common/display_slide.h"
+#include "src/devices/common/rgb_full_frames.h"
+#include "src/devices/common/rgb_list_ring.h"
 #include "src/devices/common/rgb_page_slide.h"
+#include "src/devices/common/rgb_panel_dma.h"
 #include "src/devices/common/rgb_pause.h"
+#include "src/devices/common/rgb_place.h"
 #include "src/devices/common/rgb_readout.h"
 #include "src/devices/common/rgb_scanout_watch.h"
+#include "src/devices/common/rgb_stream_start.h"
 #include "src/devices/common/turned_copy.h"
 
 // What every ESP32-S3 RGB panel with two framebuffers in PSRAM has in common:
 // the page that follows the finger (rgb_page_slide.h) and the watch over the
-// picture (rgb_scanout_watch.h). A board's display class derives from it, says
+// picture (rgb_scanout_watch.h, rgb_place.h). A board's display class derives from it, says
 // how its stream runs (streamIs) and calls frameEnded(), serviceStream() and
 // stopStream() at the places below; everything else is here, once. So is the
 // way of a drawn band into the framebuffer (push).
@@ -29,7 +39,7 @@ class RgbSlidingDisplay : public Arduino_RGB_Display {
   using Arduino_RGB_Display::Arduino_RGB_Display;
 
   bool slideReady() const {
-    return panel_handle_ && !atomic_pending_ && !storage_transition_ && !sliding_ && !slide_off_ &&
+    return panel_handle_ && !atomic_pending_ && !storage_transition_ && !sliding_ && !slide_off_ && !rgb_full_frames::active() &&
            (_rotation == 0 || _rotation == 2) && rgb_page_slide::ready();
   }
 
@@ -38,6 +48,12 @@ class RgbSlidingDisplay : public Arduino_RGB_Display {
   // A page that is pushed off the new one gets a line of `edge` at its rim.
   bool beginSlide(PageWay way, int32_t head, int32_t strip, uint16_t background, uint16_t edge) {
     if (!slideReady() || strip < 0 || head < 0 || strip > _fb_width || strip + head > _fb_height) return false;
+    // A list instead of a page: the second framebuffer is not needed.
+    if (const display_slide::ListWindow* window = display_slide::list_window()) {
+      sliding_ = rgb_list_ring::begin({active_index_, _fb_width, _fb_height, _rotation == 2}, *window);
+      if (sliding_) ++since_right_.lists;
+      return sliding_;
+    }
     int32_t x = 0, y = head, w = _fb_width, h = _fb_height - head;
     switch (way) {
       case PageWay::FromRight:
@@ -86,6 +102,7 @@ class RgbSlidingDisplay : public Arduino_RGB_Display {
     start.strip = strip;
     if (!rgb_page_slide::begin(start)) return false;
     sliding_ = true;
+    ++since_right_.pages;
     // Without a page that comes the UI goes on in the one on show.
     if (display_slide::only_pulled()) return true;
     pending_index_ = incoming;
@@ -111,6 +128,9 @@ class RgbSlidingDisplay : public Arduino_RGB_Display {
       }
     }
     rgb_page_slide::end(forward);
+#if defined(HOMETILES_BETA_BUILD) || defined(HOMETILES_TEST_BUILD)
+    logTrace();
+#endif
     if (forward) active_index_ = pending_index_;
     canonical_fb0_valid_ = active_index_ == 0;
     _framebuffer = framebuffers_[active_index_];
@@ -120,12 +140,13 @@ class RgbSlidingDisplay : public Arduino_RGB_Display {
   bool sliding() const { return sliding_; }
 
   // A band LVGL has drawn. The graph's cursor under a finger goes in whole,
-  // between two passes of the read-out (rgb_readout.h); a screen turned by 180
-  // degrees is copied two pixels at a time (turned_copy.h).
+  // between two passes of the read-out (rgb_readout.h). Only what is different
+  // is written, straight (changed_copy.h) or turned by 180 degrees
+  // (turned_copy.h); quarter turns are the library's.
   void push(int32_t x, int32_t y, int32_t w, int32_t h, const uint16_t* data) {
     rgb_readout::beforeWrite(_rotation == 2 ? _fb_height - y - h : y, h, w * h);
     const uint32_t started_us = micros();
-    if (!pushTurned180(x, y, w, h, data)) {
+    if (!pushChanged(x, y, w, h, data)) {
       draw16bitRGBBitmap(static_cast<int16_t>(x), static_cast<int16_t>(y), const_cast<uint16_t*>(data), static_cast<int16_t>(w),
                          static_cast<int16_t>(h));
     }
@@ -144,7 +165,11 @@ class RgbSlidingDisplay : public Arduino_RGB_Display {
     uint32_t lines = 0;
     uint32_t pclk_hz = 0;
   };
-  void streamIs(const Stream& stream) { stream_ = stream; }
+  // Right behind its start in begin().
+  void streamIs(const Stream& stream) {
+    stream_ = stream;
+    learnPlace();
+  }
   void pixelClockIs(uint32_t pclk_hz) { stream_.pclk_hz = pclk_hz; }
 
   // From the interrupt at the end of every picture. True: a task woke up.
@@ -160,12 +185,16 @@ class RgbSlidingDisplay : public Arduino_RGB_Display {
   void stopStream() {
     endSlide(true);
     watch_.stop();
+    stream_stopped_ = true;
   }
 
   // The stream started again, in step with the panel.
   void streamRestarted() {
     watch_.restart(stream_.line_clocks * stream_.lines, stream_.line_clocks * (stream_.lines - static_cast<uint32_t>(_fb_height)),
                    stream_.pclk_hz / 1000000U);
+    ++since_right_.restarts;
+    place_.forget_looks();
+    stream_stopped_ = false;
   }
 
   // Once per loop pass.
@@ -186,16 +215,22 @@ class RgbSlidingDisplay : public Arduino_RGB_Display {
       panel.direct = true;
       panel.ready = [] {
         if (display->storage_transition_) return false;
-        display->endSlide(true);
+        // A list goes on where it stands: only its next picture waits.
+        if (!display_slide::list()) display->endSlide(true);
         return true;
       };
       panel.stood = [](uint32_t us) {
         display->watch_.stood(us);
         rgb_readout::stood(us);
+        ++display->since_right_.pauses;
       };
+      panel.unsure = [] { return display->stream_stopped_ && !display->storage_transition_; };
+      panel.revive = [] { return display->reviveStream(); };
       rgb_pause::offer(panel);
+      offerFullFrames();
     }
     straightenPicture();
+    checkPlace();
   }
 
   esp_lcd_panel_handle_t panel_handle_ = nullptr;
@@ -207,11 +242,54 @@ class RgbSlidingDisplay : public Arduino_RGB_Display {
   bool canonical_fb0_valid_ = true;
 
  private:
+  // The camera's full screen has both framebuffers (rgb_full_frames.h).
+  void offerFullFrames() {
+    static RgbSlidingDisplay* display = nullptr;
+    display = this;
+    rgb_full_frames::Panel full;
+    full.handle = panel_handle_;
+    full.framebuffers[0] = framebuffers_[0];
+    full.framebuffers[1] = framebuffers_[1];
+    full.width = _fb_width;
+    full.height = _fb_height;
+    full.take = [] { return display->takeFramebuffers(); };
+    full.shown = [] { return display->active_index_; };
+    full.shows = [](uint8_t framebuffer) {
+      display->active_index_ = framebuffer;
+      display->canonical_fb0_valid_ = framebuffer == 0;
+      display->_framebuffer = display->framebuffers_[framebuffer];
+    };
+    full.still = [] {
+      return !display->sliding_ && !display->atomic_pending_ && !display->storage_transition_ && !display->stream_stopped_;
+    };
+    full.quarters = [] { return static_cast<uint8_t>(display->_rotation & 3U); };
+    rgb_full_frames::offer(full);
+  }
+
+  // No page moves, no frame waits out of sight, and the DMA has left the lists
+  // of the last page.
+  bool takeFramebuffers() {
+    if (storage_transition_) return false;
+    endSlide(true);
+    if (atomic_pending_) {
+      // Armed, but nothing was drawn.
+      atomic_pending_ = false;
+      _framebuffer = framebuffers_[active_index_];
+    }
+    for (const uint32_t started = millis(); !rgb_page_slide::left() && millis() - started < 100U;) delay(1);
+    return true;
+  }
+
   // False leaves it to the library.
-  bool pushTurned180(int32_t x, int32_t y, int32_t w, int32_t h, const uint16_t* data) {
-    if (_rotation != 2 || !_framebuffer || x < 0 || y < 0 || x + w > _fb_width || y + h > _fb_height) return false;
-    uint16_t* const top = _framebuffer + static_cast<size_t>(_fb_height - y - h) * _fb_width;
-    turned_copy::copy_180(top + static_cast<size_t>(h) * _fb_width - 1 - x, _fb_width, data, w, h);
+  bool pushChanged(int32_t x, int32_t y, int32_t w, int32_t h, const uint16_t* data) {
+    if ((_rotation & 1U) || !_framebuffer || x < 0 || y < 0 || x + w > _fb_width || y + h > _fb_height) return false;
+    const bool turned = _rotation == 2;
+    uint16_t* const top = _framebuffer + static_cast<size_t>(turned ? _fb_height - y - h : y) * _fb_width;
+    if (turned) {
+      turned_copy::copy_180(top + static_cast<size_t>(h) * _fb_width - 1 - x, _fb_width, data, w, h);
+    } else {
+      changed_copy::rows(top + x, _fb_width, data, w, h);
+    }
     Cache_WriteBack_Addr(reinterpret_cast<uint32_t>(top), static_cast<uint32_t>(_fb_width * h * 2));
     return true;
   }
@@ -229,6 +307,126 @@ class RgbSlidingDisplay : public Arduino_RGB_Display {
     slide.period_us = periodUs();
     if (rgb_page_slide::init(slide, active_index_)) useSlides();
     return true;
+  }
+
+  // The panel gets no picture any more. The VSYNC interrupt stays off
+  // afterwards, as at boot: it would start the stream from framebuffer 0 in
+  // every blanking.
+  bool reviveStream() {
+    if (!panel_handle_ || storage_transition_) return false;
+    endSlide(true);
+    watch_.stop();
+    const esp_err_t err = rgb_stream::start_anew(panel_handle_);
+    PERIPH_RCC_ATOMIC() {
+      lcd_ll_enable_interrupt(&LCD_CAM, LCD_LL_EVENT_RGB, false);
+      lcd_ll_clear_interrupt_status(&LCD_CAM, LCD_LL_EVENT_RGB);
+    }
+    if (err != ESP_OK) return false;
+    streamRestarted();
+    return true;
+  }
+
+#if defined(HOMETILES_BETA_BUILD) || defined(HOMETILES_TEST_BUILD)
+  // While a page or a list moved: "0:94 12:96" is 94 bytes from the first
+  // picture on and 96 from number 12 on.
+  void logTrace() {
+    const rgb_place::Trace& trace = rgb_page_slide::trace();
+    char line[96];
+    int at = 0;
+    for (int i = 0; i < trace.changes && i < rgb_place::Trace::kPlaces && at < static_cast<int>(sizeof(line)); ++i) {
+      at += snprintf(line + at, sizeof(line) - at, " %u:%u", trace.picture[i], trace.bytes[i]);
+    }
+    line[at < static_cast<int>(sizeof(line)) ? at : static_cast<int>(sizeof(line)) - 1] = 0;
+    Serial.printf("[Display/S3] Bytes waiting while it moved, %u pictures:%s%s, right are %lu and %lu\n", trace.pictures, line,
+                  trace.changes > rgb_place::Trace::kPlaces ? " ..." : "", static_cast<unsigned long>(place_.right(0)), static_cast<unsigned long>(place_.right(1)));
+  }
+#endif
+
+  uint32_t blankUs() const {
+    return stream_.line_clocks * (stream_.lines - static_cast<uint32_t>(_fb_height)) / (stream_.pclk_hz / 1000000U);
+  }
+
+  // The end of the picture that is sent now. False: none came.
+  bool waitForPicture() const {
+    const uint32_t before = frames_ended_;
+    const uint32_t started_us = micros();
+    while (frames_ended_ == before) {
+      if (micros() - started_us > 3U * periodUs()) return false;
+    }
+    return true;
+  }
+
+  // Right behind the start, which begins with the first pixel, and with the
+  // backlight still off: what waits for the panel when the picture is right,
+  // for each framebuffer. Both are black.
+  void learnPlace() {
+    const int dma = rgb_pause::channel();
+    uint32_t fifo[2] = {0, 0};
+    bool looked = dma >= 0;
+    for (uint8_t framebuffer = 0; looked && framebuffer < 2; ++framebuffer) {
+      if (framebuffer && esp_lcd_panel_draw_bitmap(panel_handle_, 0, 0, _fb_width, _fb_height, framebuffers_[framebuffer]) != ESP_OK) break;
+      // The one that is sent now, one the DMA may already have begun, and the
+      // first of this framebuffer.
+      looked = waitForPicture() && waitForPicture() && waitForPicture();
+      for (int i = 0; looked && i < rgb_place::Check::kSame; ++i) {
+        delayMicroseconds(rgb_place::kFromUs);
+        fifo[framebuffer] = rgb_panel_dma::fifo_state(dma);
+        place_.look(framebuffer, rgb_panel_dma::waiting(dma), millis());
+      }
+    }
+    if (esp_lcd_panel_draw_bitmap(panel_handle_, 0, 0, _fb_width, _fb_height, framebuffers_[0]) != ESP_OK || !place_.known()) place_.switch_off();
+    if (place_.on()) {
+      Serial.printf("[Display/S3] Picture in its place: %lu and %lu bytes wait for the panel between two pictures (0x%lx 0x%lx)\n",
+                    static_cast<unsigned long>(place_.right(0)), static_cast<unsigned long>(place_.right(1)),
+                    static_cast<unsigned long>(fifo[0]), static_cast<unsigned long>(fifo[1]));
+    } else {
+      Serial.printf("[Display/S3] The picture's place cannot be told: %lu bytes at last\n", static_cast<unsigned long>(place_.last()));
+    }
+  }
+
+  // Once per loop pass: a look when it falls between two pictures, a few times
+  // a second. A picture beside its place starts anew right there, in the
+  // blanking, and the log says what the stream went through since it was right.
+  void checkPlace() {
+    if (!place_.on() || atomic_pending_ || storage_transition_ || stream_stopped_ || sliding_ || rgb_pause::g_standing || !rgb_page_slide::left()) return;
+    // Which framebuffer waits for the panel is not known then.
+    if (rgb_full_frames::switching()) return;
+    const uint32_t blank_us = blankUs();
+    if (!rgb_place::looks_now(since_us(rgb_readout::g_frame_end_us), blank_us)) return;
+    const int dma = rgb_pause::channel();
+    if (dma < 0) return;
+    const uint32_t bytes = rgb_panel_dma::waiting(dma);
+    const uint32_t fifo = rgb_panel_dma::fifo_state(dma);
+    // Held up on the way here: the panel may take pixels again.
+    if (bytes != rgb_panel_dma::waiting(dma) || !rgb_place::looks_now(since_us(rgb_readout::g_frame_end_us), blank_us)) return;
+    const char* said = nullptr;
+    const uint8_t shown = active_index_;
+    switch (place_.look(shown, bytes, millis())) {
+      case rgb_place::Check::Found::Nothing: return;
+      case rgb_place::Check::Found::Right: since_right_ = SinceRight(); return;
+      case rgb_place::Check::Found::Moved: {
+        const SinceRight since = since_right_;
+        // Early in a blanking: the panel's own VSYNC is still to come.
+        bool seen = false;
+        rgb_pause::wait_for_frame(frames_ended_, seen);
+        delayMicroseconds(rgb_place::kFromUs);
+        const bool started = reviveStream();
+        place_.started_anew(millis());
+        char line[208];
+        snprintf(line, sizeof(line), "Picture beside its place: %lu bytes wait for the panel, not %lu (framebuffer %u, 0x%lx); since it was right %u pauses of the pixel clock, %u restarts, %u pages, %u lists. Started anew: %s",
+                 static_cast<unsigned long>(bytes), static_cast<unsigned long>(place_.right(shown)), shown, static_cast<unsigned long>(fifo), since.pauses, since.restarts, since.pages, since.lists, started ? "ok" : "failed");
+        Serial.printf("[Display/S3] %s\n", line);
+        // For a panel nobody listens to. Once per run is enough.
+        if (!place_reported_) CrashLog::appendPanelStreamReport(line);
+        place_reported_ = true;
+        return;
+      }
+      case rgb_place::Check::Found::Back: said = "The picture is in its place again"; break;
+      case rgb_place::Check::Found::NotCured: said = "The start anew changed nothing, no more of them"; break;
+      case rgb_place::Check::Found::Unsteady: said = "What waits for the panel changes all the time, the picture's place cannot be told"; break;
+    }
+    since_right_ = SinceRight();
+    Serial.printf("[Display/S3] %s: %lu bytes, right are %lu\n", said, static_cast<unsigned long>(bytes), static_cast<unsigned long>(place_.right(shown)));
   }
 
   // At most one restart in that time: a cure that does not help must not blink.
@@ -250,7 +448,7 @@ class RgbSlidingDisplay : public Arduino_RGB_Display {
                           longest_us = report.longest_us;
                           late = report.late;
                         },
-                        nullptr});
+                        rgb_list_ring::service, nullptr, true});
   }
 
   // A picture that slipped (rgb_scanout_watch.h) stays shifted until the
@@ -281,8 +479,9 @@ class RgbSlidingDisplay : public Arduino_RGB_Display {
 #if defined(HOMETILES_TEST_BUILD) || defined(HOMETILES_TEST_BETA)
     if (now - watch_logged_ms_ >= 60000U) {
       watch_logged_ms_ = now;
-      Serial.printf("[Display/S3] Picture in step, frame ends within %ld pixel clocks\n",
-                    static_cast<long>(watch_.take_spread()));
+      Serial.printf("[Display/S3] Picture in step, frame ends within %ld pixel clocks, %lu frames so far, %lu bytes wait in framebuffer %u, right are %lu%s\n",
+                    static_cast<long>(watch_.take_spread()), static_cast<unsigned long>(frames_ended_), static_cast<unsigned long>(place_.last()),
+                    active_index_, static_cast<unsigned long>(place_.right(active_index_)), place_.on() ? "" : " (off)");
     }
 #endif
   }
@@ -290,9 +489,20 @@ class RgbSlidingDisplay : public Arduino_RGB_Display {
   Stream stream_;
   volatile uint32_t frames_ended_ = 0;
   rgb_scanout::Watch watch_;
+  // What the stream went through since the picture was last seen in its place.
+  struct SinceRight {
+    uint16_t pauses = 0;
+    uint16_t restarts = 0;
+    uint16_t pages = 0;
+    uint16_t lists = 0;
+  };
+  rgb_place::Check place_;
+  SinceRight since_right_;
+  bool place_reported_ = false;
   uint32_t straightened_ms_ = 0;
   bool sliding_ = false;
   bool stream_known_ = false;
+  bool stream_stopped_ = false;  // for a flash write, and not seen starting again
   bool slide_off_ = false;
   uint8_t slide_slips_ = 0;
   uint32_t slide_ended_ms_ = 0;

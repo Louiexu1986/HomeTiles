@@ -10,12 +10,18 @@
 #include <esp_heap_caps.h>
 #include <esp_lcd_panel_ops.h>
 #include <esp_lcd_panel_rgb.h>
+#include <esp_timer.h>
 
 #include <cstring>
 
+#include "src/core/display/frame_pace.h"
+#include "src/devices/common/changed_copy.h"
 #include "src/devices/common/frame_pair.h"
 #include "src/devices/common/rgb_bounce_slide.h"
+#include "src/devices/common/rgb_full_frames.h"
 #include "src/devices/common/rgb_pause.h"
+#include "src/devices/common/rgb_readout.h"
+#include "src/devices/common/rgb_stream_start.h"
 #include "src/devices/common/touch_direct_log.h"
 #include "src/devices/common/turned_copy.h"
 
@@ -286,10 +292,13 @@ bool IRAM_ATTR onBounceEmpty(esp_lcd_panel_handle_t, void* buffer, int first_pix
 
 bool IRAM_ATTR onFrameComplete(esp_lcd_panel_handle_t, const esp_lcd_rgb_panel_event_data_t*, void*) {
   g_pictures_taken = g_pictures_taken + 1;
+  rgb_readout::noteFrameEnd(static_cast<uint32_t>(esp_timer_get_time()));
   return rgb_bounce_slide::frame_done();
 }
 
-bool slideReady(PageWay) { return g_display_ready && !g_sliding && !g_frameOpen && rgb_bounce_slide::ready(); }
+bool slideReady(PageWay) {
+  return g_display_ready && !g_sliding && !g_frameOpen && !rgb_full_frames::active() && rgb_bounce_slide::ready();
+}
 
 bool beginSlide(PageWay way, int32_t head, int32_t strip, uint16_t background, uint16_t edge) {
   if (!slideReady(way)) return false;
@@ -321,6 +330,31 @@ void endSlide(bool forward) {
   g_pair.unknown();
   g_switching = false;
   g_frameOpen = false;
+}
+
+// The camera's full screen has both framebuffers (rgb_full_frames.h). The UI
+// starts from the glass again, like after a page.
+void offerFullFrames() {
+  rgb_full_frames::Panel full;
+  full.handle = g_panel;
+  full.framebuffers[0] = g_framebuffers[0];
+  full.framebuffers[1] = g_framebuffers[1];
+  full.width = kScreenWidth;
+  full.height = kScreenHeight;
+  full.take = [] {
+    endSlide(true);
+    g_frameOpen = false;
+    return true;
+  };
+  full.shown = [] { return g_displayedBuffer; };
+  full.shows = [](uint8_t framebuffer) {
+    g_displayedBuffer = framebuffer;
+    g_framebuffer = g_framebuffers[framebuffer ^ 1U];
+    g_pair.unknown();
+    g_switching = false;
+  };
+  full.quarters = [] { return g_rotation; };
+  rgb_full_frames::offer(full);
 }
 
 // The pages are to go with the finger. False: a frame is being drawn.
@@ -434,19 +468,29 @@ bool initDisplay() {
   g_display_ready = true;
   if (g_pictures_counted) {
     display_slide::offer(startSlides);
+    offerFullFrames();
     // Settings are written while the pixel clock stands still. A frame's end is
     // told when its last rows go into a bounce buffer: two buffers of 20 rows
     // later the glass has them.
     constexpr uint32_t kLineClocks = kScreenWidth + 4 + 8 + 8;
     constexpr uint32_t kLines = kScreenHeight + 4 + 16 + 16;
     constexpr uint32_t kMhz = kPanelPclkHz / 1000000U;
+    constexpr uint32_t kPeriodUs = kLineClocks * kLines / kMhz;
+    // What a finger drags or scrolls keeps step with the panel (panel_clock.h).
+    rgb_readout::setPanel(rgb_readout::bounce_lines(kLines, kScreenHeight, 20), kPeriodUs);
     rgb_pause::Panel panel;
     panel.frames = &g_pictures_taken;
-    panel.period_us = kLineClocks * kLines / kMhz;
+    panel.stood = rgb_readout::stood;
+    panel.period_us = kPeriodUs;
     panel.settle_us = 42U * kLineClocks / kMhz;
     panel.ready = [] {
       endSlide(true);
       return true;
+    };
+    panel.revive = [] {
+      if (g_storage_write_depth) return false;
+      endSlide(true);
+      return rgb_stream::start_anew(g_panel) == ESP_OK;
     };
     rgb_pause::offer(panel);
   }
@@ -492,10 +536,8 @@ void displayPushPixels(int32_t x, int32_t y, int32_t w, int32_t h,
     uint16_t* const last = g_framebuffer + static_cast<size_t>(y + h - 1) * kScreenWidth + x + w - 1;
     turned_copy::copy_180(last, kScreenWidth, data, w, h);
   } else {
-    for (int32_t row = 0; row < h; ++row) {
-      memcpy(g_framebuffer + static_cast<size_t>(y + row) * kScreenWidth + x,
-             data + static_cast<size_t>(row) * w, static_cast<size_t>(w) * sizeof(uint16_t));
-    }
+    changed_copy::rows(g_framebuffer + static_cast<size_t>(y) * kScreenWidth + x,
+                       kScreenWidth, data, w, h);
   }
   syncRegion(g_framebuffer, x, y, w, h);
   // The next frame gets it from here (beginFrame).
@@ -553,6 +595,8 @@ void displayWaitDisplay() {
                   esp_err_to_name(err));
     return;
   }
+  // A frame that keeps step with the panel has to be here before a picture ends.
+  if (frame_pace::g_active) frame_pace::g_lead.wrote(static_cast<uint32_t>(esp_timer_get_time()));
   // Counted after the switch: a picture that ended in between was the old one.
   g_taken_at_switch = g_pictures_taken;
   g_switching = true;

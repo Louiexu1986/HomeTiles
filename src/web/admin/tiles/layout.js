@@ -196,7 +196,7 @@
     let safeH = clampHalf(spanH, 0.5, rows, 1);
     if (Number(typeValue) === MEDIA_TILE_TYPE) {
       const minW = Math.min(MEDIA_TILE_MIN_SPAN, cols);
-      const minH = Math.min(MEDIA_TILE_MIN_SPAN, rows);
+      const minH = Math.min(MEDIA_TILE_MIN_SPAN_H, rows);
       safeW = clampHalf(safeW, minW, Math.min(MEDIA_TILE_MAX_SPAN, cols), minW);
       safeH = clampHalf(safeH, minH, Math.min(MEDIA_TILE_MAX_SPAN, rows), minH);
       safeCol = Math.min(safeCol, cols - safeW);
@@ -400,12 +400,13 @@
   // then left; a new tile from its free slot. Null when it does not fit: the
   // type cannot be chosen there (a Media tile without a free 2x2 spot was
   // stretched over its neighbours and could not be moved, user 2026-10-31).
-  function grownTileLayout(tab, type) {
+  // `size`: a larger one than the type's smallest (a Power flow's consumers).
+  function grownTileLayout(tab, type, size = minimumTileSize(type)) {
     const spot = newTileSpot && newTileSpot.tab === tab && newTileSpot.index === currentTileIndex
       ? newTileSpot.layout : null;
     const base = spot || getTileElementLayout(tab, currentTileIndex);
     if (!base) return null;
-    const [minW, minH] = minimumTileSize(type);
+    const [minW, minH] = size;
     if (base.span_w >= minW && base.span_h >= minH) return base;
     const spanW = Math.max(base.span_w, minW), spanH = Math.max(base.span_h, minH);
     for (const [dx, dy] of [[0, 0], [0, base.span_h - spanH], [base.span_w - spanW, 0], [base.span_w - spanW, base.span_h - spanH]]) {

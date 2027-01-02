@@ -53,6 +53,8 @@ const char* apSsidForDevice() {
   return "Waveshare_S3_4_Config";
 #elif defined(DEVICE_WAVESHARE_S3_TOUCH_LCD_4B)
   return "Waveshare_S3_4B_Config";
+#elif defined(DEVICE_WAVESHARE_S3_TOUCH_LCD_5B)
+  return "Waveshare_S3_5B_Config";
 #elif defined(DEVICE_WAVESHARE_S3_TOUCH_LCD_7)
   return "Waveshare_S3_7_Config";
 #elif defined(DEVICE_WAVESHARE_S3_TOUCH_LCD_7B)
@@ -73,6 +75,8 @@ const char* apSsidForDevice() {
   return "HomeTiles_1024x600_Test";
 #elif defined(DEVICE_LAYOUT_TEST_480X480)
   return "HomeTiles_480x480_Test";
+#elif defined(DEVICE_AVATTO_HA_XS01)
+  return "AVATTO_HA_XS01_Config";
 #elif defined(DEVICE_WAVESHARE_4B)
   return "Waveshare_B4_Config";
 #else

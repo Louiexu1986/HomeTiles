@@ -9,6 +9,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "src/devices/common/p4_dsi_slide_rows.h"
+#include "src/devices/common/p4_work_slide.h"
 #include "src/ui/navigation/card_grow.h"
 #include "src/ui/navigation/page_way.h"
 
@@ -64,6 +66,7 @@ struct Start {
   // four.
   bool is_card = false;
   card_grow::Card card;
+  bool is_list = false;
 };
 // From the next picture on.
 bool begin(const Start& start);
@@ -81,6 +84,31 @@ bool cards_ready();
 // Opens or closes a card, one panel picture for each of its sizes; settled()
 // tells the end.
 bool begin_card(const Start& start);
+// A list that is scrolled (p4_list_ring.h). end() as with a page. Two ways:
+// - a panel that takes its rows in pieces gets each picture put together
+//   beforehand and shows it until there is another one: show_list().
+// - one that takes a few large pieces gets it copied (lists_copied(),
+//   p4_work_slide.h): `compose` says what the next one is, in the copier's task.
+//   That begins with copy_list(), until then the panel shows the screen.
+bool lists_ready(bool lies);
+bool lists_copied();
+struct ListSide {
+  const uint16_t* memory = nullptr;
+  int32_t rows = 0;
+  bool goes_on = false;  // p4_work_pages::Shape
+  p4_work_slide::Compose compose = nullptr;
+};
+bool begin_list(const uint16_t* screen, bool lies, const p4_dsi_slide::RowFrame& picture, const ListSide& side);
+// From the next picture on.
+void show_list(const p4_dsi_slide::RowFrame& picture);
+// The panel reads that one.
+bool list_taken();
+// Once there is something to show. False: no memory for the pictures.
+bool copy_list();
+// From begin_list() until end(), or until the panel stopped.
+bool list_held();
+// Nothing is read any more of what a slide or a list had, after end().
+bool idle();
 // Once per loop pass: copies of a page that are complete, and those that are
 // over.
 void service();

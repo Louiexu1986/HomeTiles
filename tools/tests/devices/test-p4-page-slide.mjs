@@ -140,6 +140,11 @@ assert.match(once, /if \(trial\.stopped\) stopped = true;/);
 assert.match(once, /const bool noted = keep_tested\(\);\s*if \(open\) store\.end\(\);[\s\S]*if \(stopped && noted\) restart_panel\(\);\s*if \(hidden\) display_slide::trials\(false\);/);
 assert.match(once, /return open && store\.putBytes\(kTestedKey, &tested, sizeof\(tested\)\) == sizeof\(tested\);/);
 before(body(slide, 'bool same_picture() {'), 'esp_cache_msync(shown', 'memcpy(other, shown', 'the picture in the memory, not in the cache');
+// What the interrupt asks lies in it: a function of its own would lie in the
+// flash, which a write has switched off (v0.9.14b8 had way_goes_left() there).
+for (const [, inlined, name] of read('src/ui/navigation/page_way.h').matchAll(/^(__attribute__\(\(always_inline\)\) )?constexpr bool (way_\w+)\(/gm)) {
+  assert.ok(inlined, `${name}() is always inlined`);
+}
 assert.match(body(slide, 'bool IRAM_ATTR picture_done('), /if \(g_still\) p4_dsi_slide::stand_still\(g_feed\.frame, g_from, g_to\);/);
 assert.match(once, /if \(hidden\) display_slide::trials\(false\);/);
 assert.match(once, /g_by_timer = tested\.by_timer != 0;\s*trial = try_ring\(/, 'a second round starts with the messages again');
@@ -213,8 +218,8 @@ const manager = read('src/ui/ui_manager.cpp');
 const start = body(manager, 'bool UIManager::startSlide(');
 before(start, 'page_slide::begin(', 'switchToFolder(target);', 'the old page is kept before LVGL gets the new one');
 before(start, 'isFolderPinEnabled(target)) return false;', 'page_slide::begin(', 'nothing of a folder before its PIN');
-// Home comes from the edge its swipe starts at.
-assert.match(manager, /if \(access_gesture_action == swipe_gestures::kHome && slideFromEdge\(input, tileConfig\.rootFolderId\(\), released\)\) return;/);
+// The page under it comes from the edge the swipe starts at.
+assert.match(manager, /if \(access_gesture_action == swipe_gestures::kBack && !status_menu::is_open\(\) && slideFromEdge\(input, oneBack\(\), released\)\) return;/);
 assert.match(body(manager, 'bool UIManager::slideFromEdge('), /case SettingsRevealEdge::Bottom: way = PageWay::FromBelow; gone = -dy; pull = Pull::Way::Up; break;/);
 before(start, 'tiles_folder_ready(target)', 'page_slide::begin(', 'only a prepared page slides');
 

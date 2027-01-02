@@ -407,81 +407,6 @@ function applyPanelThemeFromDevice(stored, shown) {
 }
 function syncGlobalDisplayControls(tabEl) {
   if (themeChosen !== null) showThemeChoice(themeChosen, tabEl);
-  if (gestureActions) showGestureActions(gestureActions, tabEl);
-}
-
-// The gesture menu (swipe_gestures.h, user 2026-10-11): one action per edge
-// (0 off, 1 Settings, 2 Home, 3 Back, 4 screensaver; edges 0 left, 1 right,
-// 2 top, 3 bottom). An action chosen on a second edge swaps the two edges.
-// Every folder's Global tab shows the same menu.
-let gestureActions = null;
-// The stored actions: each select's data-action (the select's value already
-// shows a new choice when its change event runs).
-function readGestureActions(scope) {
-  const actions = [0, 0, 0, 0];
-  scope.querySelectorAll('.gesture-edge').forEach(select => {
-    actions[Number(select.dataset.edge)] = Number(select.dataset.action) || 0;
-  });
-  return actions;
-}
-function showGestureActions(actions, scope = document) {
-  scope.querySelectorAll('.gesture-edge').forEach(select => {
-    const action = String(actions[Number(select.dataset.edge)] || 0);
-    select.value = action;
-    select.dataset.action = action;
-  });
-}
-// While a save runs the selects show the wanted actions; data-action keeps
-// the stored ones until the panel answers.
-function scopeGestureSelects(actions) {
-  document.querySelectorAll('.gesture-edge').forEach(select => {
-    select.value = String(actions[Number(select.dataset.edge)] || 0);
-  });
-}
-// The menu as the panel keeps it (after a Settings access change, which may
-// turn the Settings swipe on for a hidden tile).
-async function refreshGestureMenu() {
-  try {
-    const response = await fetch('/api/display/gestures', {cache: 'no-store'});
-    if (!response.ok) return;
-    const result = await response.json();
-    if (!result?.success || !Array.isArray(result.actions)) return;
-    gestureActions = result.actions.map(Number);
-    showGestureActions(gestureActions);
-  } catch (error) {
-    // Offline: the menu keeps what it shows.
-  }
-}
-async function saveGestureEdge(select) {
-  const edge = Number(select.dataset.edge);
-  const before = gestureActions || readGestureActions(select.closest('.gesture-settings') || document);
-  // The select shows the new action already: the edge's former action is
-  // the one in `before`.
-  const action = Number(select.value) || 0;
-  const wanted = before.slice();
-  const other = action ? wanted.findIndex((value, index) => value === action && index !== edge) : -1;
-  if (other >= 0) wanted[other] = before[edge];
-  wanted[edge] = action;
-  scopeGestureSelects(wanted);
-  try {
-    const response = await fetch('/api/display/gestures', {
-      method: 'POST',
-      headers: {'Content-Type': 'application/x-www-form-urlencoded'},
-      body: new URLSearchParams({left: wanted[0], right: wanted[1], top: wanted[2], bottom: wanted[3]}).toString()
-    });
-    if (!response.ok) throw new Error('HTTP ' + response.status);
-    const result = await response.json();
-    if (!result?.success || !Array.isArray(result.actions)) throw new Error('invalid response');
-    gestureActions = result.actions.map(Number);
-    showGestureActions(gestureActions);
-    if (typeof noteSettingsSwipeSaved === 'function') {
-      noteSettingsSwipeSaved(gestureActions.includes(1), Number(result.settings_edge));
-    }
-  } catch (error) {
-    gestureActions = before;
-    showGestureActions(before);
-    showNotification(t('networkErrorSave'), false);
-  }
 }
   let tabSwitchSequence = 0;
 
@@ -803,23 +728,6 @@ async function saveGestureEdge(select) {
     };
   }
 
-  // The gesture menu saved the Settings swipe (display-borders.js
-  // saveGestureEdge): the hidden fields and the committed state carry it, so
-  // a later access save keeps it.
-  function noteSettingsSwipeSaved(enabled, edge) {
-    const swipe = settingsAccessElement('settings_swipe_enabled');
-    const reveal = settingsAccessElement('settings_reveal_edge');
-    if (swipe) swipe.checked = !!enabled;
-    if (reveal && Number.isInteger(edge) && edge >= 0 && edge <= 3) reveal.value = String(edge);
-    if (settingsAccessCommittedState) {
-      settingsAccessCommittedState = {
-        ...settingsAccessCommittedState,
-        swipeEnabled: settingsAccessCommittedState.tileHidden || !!enabled,
-        revealEdge: reveal ? reveal.value : settingsAccessCommittedState.revealEdge
-      };
-    }
-  }
-
   function settingsAccessStatesEqual(a, b) {
     return !!a && !!b &&
       a.pinEnabled === b.pinEnabled &&
@@ -1132,9 +1040,6 @@ async function saveGestureEdge(select) {
         pinConfigured: persistPinEnabled
       };
       settingsAccessCommittedState = savedState;
-      // A hidden tile keeps its swipe: the gesture menu shows what the panel
-      // keeps.
-      if (typeof refreshGestureMenu === 'function') refreshGestureMenu();
       if (reconcileAfterSave &&
           (visibilityChanged || visibilityMismatch)) {
         await reconcileSettingsTileUi(requested.tileHidden, snapshotHint);
@@ -1260,6 +1165,22 @@ async function saveGestureEdge(select) {
       }
     });
   }
+
+// Whether Home Assistant may change pages and tiles (web_admin_remote.h).
+async function saveHaSetup(box) {
+  const wanted = box.checked;
+  try {
+    const response = await fetch('/api/home-assistant/setup', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/x-www-form-urlencoded'},
+      body: 'enabled=' + (wanted ? '1' : '0')
+    });
+    if (!response.ok) throw new Error('HTTP ' + response.status);
+  } catch (error) {
+    box.checked = !wanted;
+    showNotification(t('networkErrorSave'), false);
+  }
+}
   // Optional Web Admin password section (Settings tab). The password never
   // leaves the browser: auth.js derives a PBKDF2-HMAC-SHA256 key and the
   // panel stores only salt, iteration count and key.
@@ -1350,17 +1271,20 @@ async function saveGestureEdge(select) {
     showNotification(t('screenshotCreating'));
     try {
       const res = await fetch('/api/screenshot', { method: 'POST' });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok || !data.success) {
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
         throw new Error(data.error || t('screenshotFailed'));
       }
+      const name = /filename="([^"]+)"/.exec(res.headers.get('Content-Disposition') || '');
+      const url = URL.createObjectURL(await res.blob());
       showNotification(t('screenshotSaved'));
       const link = document.createElement('a');
-      link.href = '/api/screenshot/download?ts=' + Date.now();
-      link.download = 'ui_screenshot.jpg';
+      link.href = url;
+      link.download = name ? name[1] : 'ui-screenshot.jpg';
       document.body.appendChild(link);
       link.click();
       link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 5000);
     } catch (err) {
       showNotification(err?.message || t('screenshotFailed'), false);
     }
@@ -4603,9 +4527,9 @@ async function saveGestureEdge(select) {
     input.dispatchEvent(new Event('change', { bubbles: true }));
   }
 
-  // The entity of the shown tile type sits right under Type, outside the
-  // scrolling settings body, so it never needs scrolling to; it returns to
-  // the start of its own type fields when another type is shown.
+  // The entity of the shown tile type sits right under Type, the first field
+  // of the scrolling settings body; it returns to the start of its own type
+  // fields when another type is shown.
   function placeTileEntityField(tab) {
     const slot = document.getElementById(tab + '_tile_entity_slot');
     if (!slot) return;
@@ -5695,7 +5619,8 @@ async function saveGestureEdge(select) {
       tile.sensor_decimals = Math.max(0, CAMERA_FITS.indexOf(camera.fit));
       tile.image_slideshow_sec = camera.live ? CAMERA_EVERY_LIVE : camera.every;
       tile.key_code = cameraTransparency(snapshot.camera_transparency);
-      tile.key_modifier = cameraOptionFlags({head: snapshot.camera_head, tap: snapshot.camera_tap, shows: snapshot.camera_shows});
+      tile.key_modifier = cameraOptionFlags(camera);
+      tile.sensor_gauge_min = camera.largeEvery;
       tile.camera_entries = snapshot.camera_entries || '';
     }
     for (const kind of ['lock', 'alarm', 'fan', 'vacuum']) {
@@ -5762,6 +5687,9 @@ async function saveGestureEdge(select) {
     }
     if (Number(tile.type) === 12 && snapshot?.weather_colored_icons !== undefined) {
       tile.sensor_display_mode = ['0','false'].includes(String(snapshot.weather_colored_icons)) ? 1 : 0;
+    }
+    if (Number(tile.type) === 12 && snapshot?.weather_forecast !== undefined) {
+      tile.sensor_decimals = snapshot.weather_forecast === 'hours' ? 1 : 255;
     }
     tiles[index] = tile;
     tilesData[tab] = tiles;
@@ -8044,7 +7972,7 @@ async function saveGestureEdge(select) {
     let safeH = clampHalf(spanH, 0.5, rows, 1);
     if (Number(typeValue) === MEDIA_TILE_TYPE) {
       const minW = Math.min(MEDIA_TILE_MIN_SPAN, cols);
-      const minH = Math.min(MEDIA_TILE_MIN_SPAN, rows);
+      const minH = Math.min(MEDIA_TILE_MIN_SPAN_H, rows);
       safeW = clampHalf(safeW, minW, Math.min(MEDIA_TILE_MAX_SPAN, cols), minW);
       safeH = clampHalf(safeH, minH, Math.min(MEDIA_TILE_MAX_SPAN, rows), minH);
       safeCol = Math.min(safeCol, cols - safeW);
@@ -8248,12 +8176,13 @@ async function saveGestureEdge(select) {
   // then left; a new tile from its free slot. Null when it does not fit: the
   // type cannot be chosen there (a Media tile without a free 2x2 spot was
   // stretched over its neighbours and could not be moved, user 2026-10-31).
-  function grownTileLayout(tab, type) {
+  // `size`: a larger one than the type's smallest (a Power flow's consumers).
+  function grownTileLayout(tab, type, size = minimumTileSize(type)) {
     const spot = newTileSpot && newTileSpot.tab === tab && newTileSpot.index === currentTileIndex
       ? newTileSpot.layout : null;
     const base = spot || getTileElementLayout(tab, currentTileIndex);
     if (!base) return null;
-    const [minW, minH] = minimumTileSize(type);
+    const [minW, minH] = size;
     if (base.span_w >= minW && base.span_h >= minH) return base;
     const spanW = Math.max(base.span_w, minW), spanH = Math.max(base.span_h, minH);
     for (const [dx, dy] of [[0, 0], [0, base.span_h - spanH], [base.span_w - spanW, 0], [base.span_w - spanW, base.span_h - spanH]]) {
@@ -8730,6 +8659,9 @@ async function saveGestureEdge(select) {
 
   function selectTile(index, tab) {
     ++tileSelectionSeq;
+    // Another tile starts at the top, its entity and title scroll with the rest.
+    const picked = tileSelectionByTab[tab];
+    const samePick = !!picked && ['tile', 'empty'].includes(picked.kind) && picked.index === index;
     clearPageFieldMark();
     if (currentTileTab &&
         typeof parkClimateMiniEditor === 'function') {
@@ -8771,6 +8703,8 @@ async function saveGestureEdge(select) {
       const tileSpecific = settingsPanel.querySelector('.tile-specific-settings');
       if (tileSpecific) {
         tileSpecific.classList.remove('hidden');
+        const settingsBody = tileSpecific.querySelector('.tile-settings-body');
+        if (settingsBody && !samePick) settingsBody.scrollTop = 0;
       }
       setSettingsPane(tab, 'tile');
     }
@@ -8918,6 +8852,7 @@ async function saveGestureEdge(select) {
       const graphHeightInput = document.getElementById(prefix + '_sensor_graph_height');
       const weatherSelect = document.getElementById(prefix + '_weather_entity');
       const weatherPopupModeSelect = document.getElementById(prefix + '_weather_popup_open_mode');
+      const weatherForecastSelect = document.getElementById(prefix + '_weather_forecast');
       const weatherColoredIconsCheck = document.getElementById(prefix + '_weather_colored_icons');
       const energySelect = document.getElementById(prefix + '_energy_entity');
       const energyUnitInput = document.getElementById(prefix + '_energy_unit');
@@ -9074,6 +9009,7 @@ async function saveGestureEdge(select) {
       });
     }
     bindLive(weatherPopupModeSelect, 'change', 'weatherPopupMode', () => { updateDraft(tab); scheduleAutoSave(tab); });
+    bindLive(weatherForecastSelect, 'change', 'weatherForecast', () => { updateTilePreview(tab); updateDraft(tab); scheduleAutoSave(tab); });
     bindLive(weatherColoredIconsCheck, 'change', 'weatherColoredIcons', () => { updateDraft(tab); scheduleAutoSave(tab); });
     bindLive(energySelect, 'change', 'energyEntity', () => {
       maybeFillTitleFromEnergy(tab);
@@ -9231,7 +9167,8 @@ async function saveGestureEdge(select) {
     // The picture options (types/camera/admin.js); the slider follows live.
     for (const [field, eventName] of [['camera_display', 'change'], ['camera_fit', 'change'],
                                       ['camera_every', 'change'], ['camera_transparency', 'input'],
-                                      ['camera_head', 'change'], ['camera_tap', 'change']]) {
+                                      ['camera_head', 'change'], ['camera_tap', 'change'],
+                                      ['camera_large', 'change'], ['camera_large_every', 'change']]) {
       bindLive(document.getElementById(prefix + '_' + field), eventName, field, () => {
         syncCameraFields(tab);
         updateTilePreview(tab);
@@ -9832,7 +9769,8 @@ async function saveGestureEdge(select) {
         col: Number(tileElem.dataset.col || 0),
         span_w: tileSpan('span_w'),
         span_h: tileSpan('span_h'),
-        sensor_display_mode: document.getElementById(prefix + '_weather_colored_icons')?.checked === false ? 1 : 0
+        sensor_display_mode: document.getElementById(prefix + '_weather_colored_icons')?.checked === false ? 1 : 0,
+        sensor_decimals: document.getElementById(prefix + '_weather_forecast')?.value === 'hours' ? 1 : 255
       }, iconName, previewIconColor(type, iconRecord, weatherEntity, sensorMetaCache, null, ''));
     }
     if (previewKind === 'media') {
@@ -10050,7 +9988,7 @@ async function saveGestureEdge(select) {
     }
     if (spanHEl) {
       const availableRows = placeRows(tab) - firstAllowedGridRow(tab);
-      spanHEl.min = String(mediaType ? Math.min(MEDIA_TILE_MIN_SPAN, availableRows) : 1);
+      spanHEl.min = String(mediaType ? Math.min(MEDIA_TILE_MIN_SPAN_H, availableRows) : 1);
       spanHEl.max = String(mediaType
         ? Math.min(MEDIA_TILE_MAX_SPAN, availableRows)
         : placeRows(tab));
@@ -10381,7 +10319,7 @@ async function saveGestureEdge(select) {
     const typeValue = String(snapshot.type || '0');
     for (const [key, value] of Object.entries(snapshot)) {
       if (key === '_dirty' || key === '_rev' || key === 'type' || key === 'title' || key === 'icon' || key === 'color' || key === 'bg_color_default' || key === 'col' || key === 'row' || key === 'span_w' || key === 'span_h') continue;
-      formData.append(key, value);
+      formData.append(key, key === 'flow_entities' ? powerFlowRecordToSend(value) : value);
     }
     applySnapshotToTileData(tab, tileIndex, snapshot);
     // The layout window keeps the editor's places to itself (layout-window.js).
@@ -11350,7 +11288,7 @@ async function saveGestureEdge(select) {
       let spanH = Math.max(supportsHalfSize(tile.type) ? 0.5 : 1, half(tile.span_h));
       if (mediaTile) {
         spanW = Math.max(MEDIA_TILE_MIN_SPAN, spanW);
-        spanH = Math.max(MEDIA_TILE_MIN_SPAN, spanH);
+        spanH = Math.max(MEDIA_TILE_MIN_SPAN_H, spanH);
       }
       spanW = Math.min(spanW, GRID_COLS, mediaTile ? MEDIA_TILE_MAX_SPAN : GRID_COLS);
       spanH = Math.min(spanH, 2, mediaTile ? MEDIA_TILE_MAX_SPAN : 2);
@@ -11787,6 +11725,7 @@ async function saveGestureEdge(select) {
       fd.append('weather_temperature_sensor', tile.weather_temperature_sensor || '');
       fd.append('weather_humidity_sensor', tile.weather_humidity_sensor || '');
       fd.append('weather_colored_icons', Number(tile.sensor_display_mode) === 1 ? '0' : '1');
+      fd.append('weather_forecast', Number(tile.sensor_decimals) === 1 ? 'hours' : 'days');
       if (tile.popup_open_mode !== undefined && tile.popup_open_mode !== null) {
         fd.append('popup_open_mode', tile.popup_open_mode);
       }
@@ -11807,7 +11746,7 @@ async function saveGestureEdge(select) {
       // The bars below the header (2), also on the screensaver.
       fd.append('sensor_display_mode', Number(tile.sensor_display_mode) === 2 ? '2' : '0');
     } else if (safeType === 28) {
-      fd.append('flow_entities', tile.flow_entities || '');
+      fd.append('flow_entities', powerFlowRecordToSend(tile.flow_entities));
       const bits = Number(tile.key_code) || 0;
       for (const [name, bit] of POWER_FLOW_OPTIONS) fd.append(name, (bits & bit) ? '1' : '0');
     } else if (safeType === MEDIA_TILE_TYPE) {
@@ -11873,6 +11812,8 @@ async function saveGestureEdge(select) {
       fd.append('camera_transparency', String(picture.transparency));
       fd.append('camera_head', picture.head);
       fd.append('camera_tap', picture.tap);
+      fd.append('camera_large', picture.large);
+      fd.append('camera_large_every', String(picture.largeEvery));
     } else if (safeType === 16) {
       fd.append('animation_file', tile.animation_file || tile.scene_alias || '');
       fd.append('animation_fps', tile.animation_fps || tile.image_slideshow_sec || '10');
@@ -13826,7 +13767,7 @@ async function saveGestureEdge(select) {
     const snap = clampHalf;
     const rawCell = getRawGridCellFromPointer(tab, clientX, clientY, unit);
     if (!rawCell) return null;
-    const minH = isMedia ? Math.min(MEDIA_TILE_MIN_SPAN, placeRows(tab)) : (supportsHalfSize(typeValue) ? 0.5 : 1);
+    const minH = isMedia ? Math.min(MEDIA_TILE_MIN_SPAN_H, placeRows(tab)) : (supportsHalfSize(typeValue) ? 0.5 : 1);
     const maxW = isMedia
       ? Math.min(MEDIA_TILE_MAX_SPAN, placeCols(tab) - layout.col)
       : placeCols(tab) - layout.col;
@@ -18998,9 +18939,10 @@ function maybeFillTitleFromEnergy(tab) {
     const valueYOffsetEl = document.getElementById(prefix + '_energy_value_y_offset');
     if (valueYOffsetEl) valueYOffsetEl.value = '';
   }
-  // Power flow tile (types/power_flow): the node sensors, the options and
-  // the previews. The record (Tile::flow_entities) holds one entity per line
-  // (flow_model.h Role); lines after the pickers are kept.
+  // Power flow tile (types/power_flow): the node sensors, the consumers, the
+  // options and the previews. The record (Tile::flow_entities) holds one
+  // entity per line (flow_model.h Role), after the nodes' lines the consumers
+  // (kUseMax), each with an icon of its own after a tab.
   const POWER_FLOW_TILE_TYPE = 28;
   const POWER_FLOW_FIELDS = Object.freeze(['flow_pv_entity', 'flow_grid_entity', 'flow_battery_entity',
     'flow_battery_charge_entity', 'flow_home_entity', 'flow_grid_export_entity', 'flow_battery_charging_entity']);
@@ -19017,14 +18959,22 @@ function maybeFillTitleFromEnergy(tab) {
     return String(record || '').split('\n');
   }
 
+  // The record as a request carries it: an empty line as '-'. That is no
+  // entity, the panel stores the line as empty (normalizeFlowEntities). Its
+  // web server drops the empty lines a form field starts with: without solar
+  // the grid's sensor was stored as the solar one (#207).
+  function powerFlowRecordToSend(record) {
+    return record ? powerFlowLines(record).map(line => line || '-').join('\n') : '';
+  }
+
   function powerFlowRecordFromInputs(tab) {
-    const container = document.getElementById(tab + '_power_flow_fields');
-    const lines = powerFlowLines(container?.dataset.flowRecord || '');
+    const lines = [];
     const single = Object.entries(POWER_FLOW_TWO)
       .filter(([node]) => !document.getElementById(tab + '_' + node + '_two')?.checked).map(([, second]) => second);
     POWER_FLOW_FIELDS.forEach((field, i) => {
       lines[i] = single.includes(field) ? '' : String(document.getElementById(tab + '_' + field)?.value || '').trim();
     });
+    for (const use of powerFlowUses(tab)) if (use.entity) lines.push(use.entity + (use.icon ? '\t' + use.icon : ''));
     while (lines.length && !lines[lines.length - 1]) lines.pop();
     return lines.join('\n');
   }
@@ -19062,10 +19012,7 @@ function maybeFillTitleFromEnergy(tab) {
   }
 
   function loadPowerFlowFields(tab, data) {
-    const record = String(data?.flow_entities || '');
-    const container = document.getElementById(tab + '_power_flow_fields');
-    if (container) container.dataset.flowRecord = record;
-    const lines = powerFlowLines(record);
+    const lines = powerFlowLines(data?.flow_entities);
     POWER_FLOW_FIELDS.forEach((field, i) => {
       const input = document.getElementById(tab + '_' + field);
       if (input) input.value = lines[i] || '';
@@ -19075,6 +19022,7 @@ function maybeFillTitleFromEnergy(tab) {
       if (box) box.checked = !!lines[POWER_FLOW_FIELDS.indexOf(second)];
     }
     powerFlowSyncTwo(tab);
+    renderPowerFlowUses(tab, powerFlowUsesOf(lines));
     // Stored tiles carry key_code, copied form data (clipboard.js) the
     // option fields.
     powerFlowSetOptions(tab, data && Object.prototype.hasOwnProperty.call(data, 'flow_header')
@@ -19088,8 +19036,6 @@ function maybeFillTitleFromEnergy(tab) {
   }
 
   function resetPowerFlowFields(tab) {
-    const container = document.getElementById(tab + '_power_flow_fields');
-    if (container) delete container.dataset.flowRecord;
     for (const field of POWER_FLOW_FIELDS) {
       const input = document.getElementById(tab + '_' + field);
       if (input) input.value = '';
@@ -19099,8 +19045,119 @@ function maybeFillTitleFromEnergy(tab) {
       if (box) box.checked = false;
     }
     powerFlowSyncTwo(tab);
+    renderPowerFlowUses(tab, []);
     powerFlowSetOptions(tab, 0);
   }
+
+  // ----- Consumers ------------------------------------------------------------
+  const POWER_FLOW_USE_MAX = 5;
+  const POWER_FLOW_USE_ICON = 'power-plug';
+
+  // The consumers of a record's lines, empty lines left out.
+  function powerFlowUsesOf(lines) {
+    return lines.slice(POWER_FLOW_FIELDS.length, POWER_FLOW_FIELDS.length + POWER_FLOW_USE_MAX).map(line => {
+      const [entity, icon] = String(line || '').split('\t');
+      return { entity: entity.trim(), icon: String(icon || '').trim() };
+    }).filter(use => use.entity);
+  }
+
+  // What the editor's rows hold, a new one without its sensor included.
+  function powerFlowUses(tab) {
+    return Array.from(document.getElementById(tab + '_flow_uses')?.querySelectorAll?.('.flow-use') || []).map(row => ({
+      entity: String(row.querySelector('[data-flow-use-entity]')?.value || '').trim(),
+      icon: normalizeMdiIconName(row.querySelector('[data-flow-use-icon]')?.value || '')
+    }));
+  }
+
+  // Each row like a tile's head: the sensor and beside it the icon button of
+  // the shared picker (tile-head.js), Automatic being the entity's own icon.
+  function renderPowerFlowUses(tab, uses) {
+    const list = document.getElementById(tab + '_flow_uses');
+    if (!list) return;
+    list.innerHTML = uses.map((use, i) => {
+      const id = escapeHtml(tab + '_flow_use_' + i);
+      return '<div class="tile-head-row flow-use"><div><input type="hidden" id="' + id +
+        '" data-entity-picker="sensors" data-flow-use-entity value="' + escapeHtml(use.entity) + '"></div>' +
+        '<div><input type="hidden" id="' + id + '_icon" data-flow-use-icon value="' + escapeHtml(use.icon) +
+        '"><button type="button" class="tile-icon-picker" id="' + id + '_icon_button" data-icon-input="' + id +
+        '_icon" data-icon-entry="1" data-icon-always="1" aria-haspopup="listbox"></button></div></div>';
+    }).join('');
+    if (typeof setupEntityPickers === 'function') setupEntityPickers(list);
+    syncPowerFlowUseIcons(tab);
+    document.getElementById(tab + '_flow_uses_label')?.classList.toggle('hidden', !uses.length);
+    document.getElementById(tab + '_flow_use_add')?.classList.toggle('hidden',
+      uses.length >= POWER_FLOW_USE_MAX || uses.some(use => !use.entity));
+  }
+
+  function syncPowerFlowUseIcons(tab) {
+    document.getElementById(tab + '_flow_uses')?.querySelectorAll?.('.flow-use').forEach(row => {
+      const input = row.querySelector('[data-flow-use-entity]'), button = row.querySelector('.tile-icon-picker');
+      const entry = typeof entityPickerEntryFor === 'function' ? entityPickerEntryFor(input, input.value) : null;
+      const automatic = entry?.icon || POWER_FLOW_USE_ICON;
+      button.dataset.iconAuto = automatic;
+      button.innerHTML = '<i class="mdi mdi-' +
+        escapeHtml(normalizeMdiIconName(row.querySelector('[data-flow-use-icon]').value) || automatic) + '"></i>';
+    });
+  }
+
+  // Consumers need a wider tile than the four nodes: it grows to the smallest
+  // width that shows them all, or as many as its place allows. False: some
+  // have no room.
+  function powerFlowGrowForUses(tab) {
+    const base = getTileElementLayout(tab, currentTileIndex);
+    const wanted = powerFlowUses(tab).filter(use => use.entity).length;
+    if (!base || !wanted || typeof POWER_FLOW_LAYOUT === 'undefined') return true;
+    const el = document.getElementById(tab + '-tile-' + currentTileIndex);
+    const top = document.getElementById(tab + '_flow_header')?.checked ? powerFlowHeaderTop(POWER_FLOW_LAYOUT) : 0;
+    const shown = spanW => {
+      const size = powerFlowTileSize(el, spanW, base.span_h);
+      return powerFlowPlanUses(size.width, size.height, POWER_FLOW_LAYOUT, top, wanted).count;
+    };
+    const now = shown(base.span_w);
+    for (let count = wanted; count > now; count--) {
+      for (let spanW = base.span_w + 0.5; spanW <= placeCols(tab); spanW += 0.5) {
+        if (shown(spanW) < count) continue;
+        const grown = grownTileLayout(tab, 28, [spanW, base.span_h]);
+        if (!grown) break;
+        applyLayoutInputsFromLayout(tab, grown, false);
+        if (newTileSpot && newTileSpot.tab === tab && newTileSpot.index === currentTileIndex) newTileSpot.layout = grown;
+        setTileGridPosition(el, grown.col, grown.row, grown.span_w, grown.span_h);
+        updateLayoutFromInputs(tab);
+        return count === wanted;
+      }
+    }
+    return now === wanted;
+  }
+
+  function powerFlowUsesChanged(tab) {
+    updateTilePreview(tab); updateDraft(tab); scheduleAutoSave(tab);
+  }
+
+  // The rows come and go, so their events are caught on the document. An
+  // emptied sensor takes its row with it.
+  document.addEventListener('change', event => {
+    if (!event.target?.matches?.('[data-flow-use-entity]')) return;
+    const tab = event.target.closest('[data-tab]')?.dataset.tab;
+    if (!tab) return;
+    renderPowerFlowUses(tab, powerFlowUses(tab).filter(use => use.entity));
+    if (!powerFlowGrowForUses(tab) && event.target.value) showNotification(t('pasteNoSpace'), false);
+    powerFlowUsesChanged(tab);
+  });
+  document.addEventListener('input', event => {
+    if (!event.target?.matches?.('[data-flow-use-icon]')) return;
+    const tab = event.target.closest('[data-tab]')?.dataset.tab;
+    if (!tab) return;
+    syncPowerFlowUseIcons(tab);
+    powerFlowUsesChanged(tab);
+  });
+  document.addEventListener('click', event => {
+    const tab = event.target?.closest?.('[data-flow-use-add]')?.dataset.flowUseAdd;
+    if (!tab) return;
+    const uses = powerFlowUses(tab).filter(use => use.entity);
+    renderPowerFlowUses(tab, [...uses, { entity: '', icon: '' }]);
+    // After this click, which would close the new row's list again.
+    setTimeout(() => openEntityPicker(document.getElementById(tab + '_flow_use_' + uses.length)), 0);
+  });
 
   // "Show title and icon" with an empty title puts the type's name in, like
   // Auto (type-selection.js placeTileTypeParts names it).
@@ -19126,7 +19183,7 @@ function maybeFillTitleFromEnergy(tab) {
   const POWER_FLOW_BEND_SEGMENTS = 16;
 
   function powerFlowPolyline() {
-    return { p: [], along: [], bend: null, bendFirst: 0, bendLast: 0 };
+    return { p: [], along: [], bend: null, bendFirst: 0, bendLast: 0, bend2: null, bend2First: 0, bend2Last: 0 };
   }
 
   function powerFlowAdd(line, x, y) {
@@ -19174,12 +19231,75 @@ function maybeFillTitleFromEnergy(tab) {
     return line;
   }
 
-  // `top`: the header's room (flow_geometry.h header_top), the flow below it.
-  function powerFlowLayout(width, height, m, top = 0) {
-    const ox = width / 2, oy = (top + height) / 2;
-    const l = { width, height, ring: m.ring, disc: m.disc, node: {
+  function powerFlowBend(line, cx, cy, radius, fromAngle, toAngle) {
+    const first = line.p.length - 1;
+    for (let i = 1; radius > 0 && i <= POWER_FLOW_BEND_SEGMENTS; ++i) {
+      const angle = (fromAngle + (toAngle - fromAngle) * i / POWER_FLOW_BEND_SEGMENTS) * Math.PI / 180;
+      powerFlowAdd(line, cx + radius * Math.cos(angle), cy + radius * Math.sin(angle));
+    }
+    return { bend: radius > 0 ? { cx, cy, radius, fromAngle, toAngle } : null, first, last: line.p.length - 1 };
+  }
+
+  // How many consumers have room and where (plan_uses).
+  function powerFlowPlanUses(width, height, m, top, wanted) {
+    const none = { count: 0, column: false, named: false };
+    if (wanted <= 0) return none;
+    const half = (height - top) / 2 - m.insetY - m.ring, pitch = 2 * m.ring + m.useGap;
+    const part = width + m.insetX + m.ring, rows = Math.trunc(2 * half / pitch) + 1;
+    if (wanted > 2 && rows > 2 && part - m.useRight - m.useLink >= m.partColumn) {
+      return { count: Math.min(wanted, rows, POWER_FLOW_USE_MAX), column: true,
+        named: part - m.useRightNamed - m.useLinkNamed >= m.partColumn };
+    }
+    if (half < pitch || part - m.useRight < m.partStacked) return none;
+    return { count: Math.min(wanted, 2), column: false, named: part - m.useRightNamed >= m.partStackedNamed };
+  }
+
+  // The consumers' nodes and their lines from the home (build_uses).
+  function powerFlowBuildUses(l, spacing) {
+    const [hx, hy] = l.node.home, top = l.node.pv[1], bottom = l.node.battery[1], count = l.uses.count;
+    l.use = []; l.useLines = [];
+    for (let i = 0; i < count; ++i) {
+      const line = powerFlowPolyline();
+      l.useLines.push(line);
+      if (l.uses.column) { l.use.push([l.useX, top + (bottom - top) * i / (count - 1)]); continue; }
+      const dir = i ? 1 : -1;
+      l.use.push([hx, i ? bottom : top]);
+      powerFlowAdd(line, hx, hy + dir * l.disc);
+      powerFlowAdd(line, hx, l.use[i][1] - dir * l.disc);
+    }
+    if (!l.uses.column) return;
+    const x0 = hx + powerFlowCircleOffset(l.disc, spacing), x1 = l.useX - l.disc, mid = powerFlowRound((x0 + x1) / 2);
+    let radius = (x1 - x0) / 2;
+    for (const [, y] of l.use) if (Math.abs(y - hy) >= 1) radius = Math.min(radius, (Math.abs(y - hy) - spacing) / 2);
+    const r = Math.max(0, Math.trunc(radius));
+    l.use.forEach(([, y], i) => {
+      const line = l.useLines[i];
+      if (Math.abs(y - hy) < 1) { powerFlowAdd(line, hx + l.disc, hy); powerFlowAdd(line, x1, hy); return; }
+      const dir = y < hy ? -1 : 1, lane = powerFlowRound(hy + dir * spacing), row = powerFlowRound(y);
+      powerFlowAdd(line, x0, lane);
+      if (mid - r - x0 > 0.5) powerFlowAdd(line, mid - r, lane);
+      const one = powerFlowBend(line, mid - r, lane + dir * r, r, dir > 0 ? 270 : 90, dir > 0 ? 360 : 0);
+      if (Math.abs(row - lane) > 2 * r) powerFlowAdd(line, mid, row - dir * r);
+      const two = powerFlowBend(line, mid + r, row - dir * r, r, 180, dir > 0 ? 90 : 270);
+      if (x1 - (mid + r) > 0.5) powerFlowAdd(line, x1, row);
+      Object.assign(line, { bend: one.bend, bendFirst: one.first, bendLast: one.last,
+        bend2: two.bend, bend2First: two.first, bend2Last: two.last });
+    });
+  }
+
+  function powerFlowHeaderTop(m) { return 2 * m.ring - m.insetY; }
+
+  // `top`: the header's room (flow_geometry.h header_top), the flow below it;
+  // `wanted`: the consumers the tile has.
+  function powerFlowLayout(width, height, m, top = 0, wanted = 0) {
+    const uses = powerFlowPlanUses(width, height, m, top, wanted);
+    const useX = width - (uses.named ? m.useRightNamed : m.useRight);
+    const homeX = !uses.count ? width - m.insetX - m.ring
+      : uses.column ? useX - (uses.named ? m.useLinkNamed : m.useLink) : useX;
+    const ox = (homeX + m.insetX + m.ring) / 2, oy = (top + height) / 2;
+    const l = { width, height, ring: m.ring, disc: m.disc, uses, useX, node: {
       pv: [ox, top + m.insetY + m.ring], grid: [m.insetX + m.ring, oy],
-      home: [width - m.insetX - m.ring, oy], battery: [ox, height - m.insetY - m.ring] } };
+      home: [homeX, oy], battery: [ox, height - m.insetY - m.ring] } };
     const spacing = Math.min(m.spacing, m.disc * 0.8);
     const gridHome = powerFlowPolyline();
     powerFlowAdd(gridHome, l.node.grid[0] + m.disc, oy);
@@ -19194,6 +19314,7 @@ function maybeFillTitleFromEnergy(tab) {
       batHome: powerFlowLeg(l, 'battery', 1, 'home', oy + spacing, spacing),
       batGrid: powerFlowLeg(l, 'battery', -1, 'grid', oy + spacing, spacing),
     };
+    powerFlowBuildUses(l, spacing);
     return l;
   }
 
@@ -19299,6 +19420,8 @@ function maybeFillTitleFromEnergy(tab) {
   // ----- Preview --------------------------------------------------------------
   const POWER_FLOW_COLORS = Object.freeze({ pv: '#FF9800', grid: '#488FC2', gridReturn: '#8353D1', battery: '#F06292',
     batteryOut: '#4DB6AC', header: '#F29C06' });
+  // The consumers' colors by their place (renderer.cpp kUseColor).
+  const POWER_FLOW_USE_COLORS = Object.freeze(['#D0CC5B', '#964CB5', '#EF5350', '#66BB6A', '#29B6F6']);
 
   function powerFlowHexRgb(hex) {
     return [1, 3, 5].map(i => parseInt(String(hex).slice(i, i + 2), 16));
@@ -19318,6 +19441,17 @@ function maybeFillTitleFromEnergy(tab) {
     return toneHex(toneFill(card, rgb, true, glow, false).disc);
   }
 
+  // A tile's size in the panel's pixels from its preview.
+  function powerFlowTileSize(el, spanW, spanH) {
+    const rootStyle = getComputedStyle(el.isConnected ? el : document.documentElement);
+    const scale = parseFloat(rootStyle.getPropertyValue('--radius-preview-scale')) || 0.5;
+    const cellW = parseFloat(rootStyle.getPropertyValue('--preview-cell-w'));
+    const cellH = parseFloat(rootStyle.getPropertyValue('--preview-cell-h'));
+    const gap = parseFloat(rootStyle.getPropertyValue('--preview-gap')) || 0;
+    return { rootStyle, scale, width: (cellW > 0 ? spanW * (cellW + gap) - gap : el.offsetWidth) / scale,
+      height: (cellH > 0 ? spanH * (cellH + gap) - gap : el.offsetHeight) / scale };
+  }
+
   // Draws the tile like render_power_flow_tile() in display pixels, scaled
   // to the preview tile. `tile`: flow_entities, key_code, span_w, span_h,
   // title, icon_name.
@@ -19326,15 +19460,8 @@ function maybeFillTitleFromEnergy(tab) {
     const L = POWER_FLOW_LAYOUT;
     el.querySelectorAll(':scope > .tile-icon, :scope > .tile-title, :scope > .tile-value, :scope > .power-flow-preview')
       .forEach(node => node.remove());
-    const rootStyle = getComputedStyle(el.isConnected ? el : document.documentElement);
-    const scale = parseFloat(rootStyle.getPropertyValue('--radius-preview-scale')) || 0.5;
-    const spanW = Math.max(1, Number(tile?.span_w) || 1);
-    const spanH = Math.max(1, Number(tile?.span_h) || 1);
-    const cellW = parseFloat(rootStyle.getPropertyValue('--preview-cell-w'));
-    const cellH = parseFloat(rootStyle.getPropertyValue('--preview-cell-h'));
-    const previewGap = parseFloat(rootStyle.getPropertyValue('--preview-gap')) || 0;
-    const width = (cellW > 0 ? spanW * (cellW + previewGap) - previewGap : el.offsetWidth) / scale;
-    const height = (cellH > 0 ? spanH * (cellH + previewGap) - previewGap : el.offsetHeight) / scale;
+    const { rootStyle, scale, width, height } = powerFlowTileSize(el, Math.max(1, Number(tile?.span_w) || 1),
+      Math.max(1, Number(tile?.span_h) || 1));
     const bits = Number(tile?.key_code) || 0;
     const onCard = (bits & 2) === 0;
     el.classList.add('power-flow-tile');
@@ -19344,7 +19471,7 @@ function maybeFillTitleFromEnergy(tab) {
     const lines = powerFlowLines(tile?.flow_entities);
     const entity = { pv: lines[0] || '', grid: lines[1] || '', bat: lines[2] || '', charge: lines[3] || '', home: lines[4] || '',
       gridExport: lines[5] || '', batCharging: lines[6] || '' };
-    const values = meta?.values || {}, units = meta?.units || {}, icons = meta?.icons || {};
+    const values = meta?.values || {}, units = meta?.units || {}, icons = meta?.icons || {}, names = meta?.names || {};
     const watts = id => {
       if (!id) return null;
       const n = powerFlowNumber(values[id]);
@@ -19364,8 +19491,15 @@ function maybeFillTitleFromEnergy(tab) {
       pv: pv || 0, grid: grid || powerFlowFromTwo(0, 0), battery: bat || powerFlowFromTwo(0, 0), home: home || 0 };
     const flows = powerFlowCompute(input);
 
-    const l = powerFlowLayout(width, height, L, (bits & 1) ? 2 * L.ring - L.insetY : 0);
+    const wantedUses = powerFlowUsesOf(lines);
+    const l = powerFlowLayout(width, height, L, (bits & 1) ? powerFlowHeaderTop(L) : 0, wantedUses.length);
     const light = panelLight();
+    const readable = hex => light ? toneHex(toneReadableIcon(powerFlowHexRgb(hex))) : hex;
+    const uses = wantedUses.slice(0, l.uses.count).map((use, i) => {
+      const used = watts(use.entity);
+      return { ...use, watts: used === null ? null : Math.abs(used), color: POWER_FLOW_USE_COLORS[i], line: l.useLines[i],
+        at: l.use[i], name: names[use.entity] || '' };
+    });
     const cardHex = String(rootStyle.getPropertyValue('--tile-card') || '').trim() || (light ? '#FFFFFF' : '#1A1A1A');
     const cardRgb = /^#[0-9a-f]{6}$/i.test(cardHex) ? powerFlowHexRgb(cardHex) : (light ? [255, 255, 255] : [26, 26, 26]);
     const idle = !light ? '#3C3C3C' : onCard ? '#DCDEE2' : '#CDD0D5';
@@ -19374,7 +19508,7 @@ function maybeFillTitleFromEnergy(tab) {
     // (user 2026-10-26).
     const shown = { pv: !!entity.pv, grid: !!(entity.grid || entity.gridExport),
       battery: !!(entity.bat || entity.batCharging || entity.charge),
-      home: Object.values(entity).some(Boolean) };
+      home: uses.length > 0 || Object.values(entity).some(Boolean) };
     const lineShown = { gridHome: shown.grid, pvBattery: shown.pv && shown.battery, pvHome: shown.pv,
       pvGrid: shown.pv && shown.grid, batHome: shown.battery, batGrid: shown.battery && shown.grid };
     const source = { gridHome: 'grid', pvBattery: 'pv', pvHome: 'pv', pvGrid: 'pv', batHome: 'battery',
@@ -19390,15 +19524,13 @@ function maybeFillTitleFromEnergy(tab) {
     let svg = '';
     // Straight pieces and the bend as a true circle arc, like the panel.
     const path = line => {
-      const points = line.bend ? [...line.p.slice(0, line.bendFirst + 1), ...line.p.slice(line.bendLast)] : line.p;
+      const bends = [[line.bend, line.bendFirst, line.bendLast], [line.bend2, line.bend2First, line.bend2Last]].filter(b => b[0]);
       let d = '';
-      points.forEach((p, i) => {
-        if (line.bend && i === line.bendFirst + 1) {
-          const b = line.bend;
-          d += ' A' + b.radius + ' ' + b.radius + ' 0 0 ' + (b.toAngle > b.fromAngle ? 1 : 0) + ' ' + r(p[0]) + ' ' + r(p[1]);
-          return;
-        }
-        d += (i ? ' L' : 'M') + r(p[0]) + ' ' + r(p[1]);
+      line.p.forEach((p, i) => {
+        if (bends.some(([, first, last]) => i > first && i < last)) return;
+        const arc = bends.find(([, , last]) => i === last)?.[0];
+        d += arc ? ' A' + arc.radius + ' ' + arc.radius + ' 0 0 ' + (arc.toAngle > arc.fromAngle ? 1 : 0) + ' ' + r(p[0]) + ' ' + r(p[1])
+          : (i ? ' L' : 'M') + r(p[0]) + ' ' + r(p[1]);
       });
       return d;
     };
@@ -19410,14 +19542,19 @@ function maybeFillTitleFromEnergy(tab) {
         svg += '<path d="' + path(l.lines[name]) + '" fill="none" stroke="' + color + '" stroke-width="' + L.lineWidth +
           '" stroke-linecap="round" stroke-linejoin="round"/>';
       }
+      for (const use of uses) {
+        if ((use.watts !== null && use.watts >= POWER_FLOW_IDLE_WATTS) !== pass) continue;
+        svg += '<path d="' + path(use.line) + '" fill="none" stroke="' + (pass ? readable(use.color) : idle) +
+          '" stroke-width="' + L.lineWidth + '" stroke-linecap="round" stroke-linejoin="round"/>';
+      }
     }
     // One dot halfway along every flow (the device moves it).
-    for (const name of Object.keys(l.lines)) {
-      if (!live(name)) continue;
-      const line = l.lines[name];
+    const dot = (line, color) => {
       const p = powerFlowPointAt(line, line.along[line.along.length - 1] / 2);
-      svg += '<circle cx="' + r(p[0]) + '" cy="' + r(p[1]) + '" r="' + L.dotRadius + '" fill="' + sourceColor[source[name]] + '"/>';
-    }
+      svg += '<circle cx="' + r(p[0]) + '" cy="' + r(p[1]) + '" r="' + L.dotRadius + '" fill="' + color + '"/>';
+    };
+    for (const name of Object.keys(l.lines)) if (live(name)) dot(l.lines[name], sourceColor[source[name]]);
+    for (const use of uses) if (use.watts !== null && use.watts >= POWER_FLOW_IDLE_WATTS) dot(use.line, readable(use.color));
     // The global frame line (display-borders.js marks the grid) on the rings
     // only without a card.
     const frame = !onCard && !!el.closest?.('.tile-grid')?.classList.contains('tiles-bordered');
@@ -19430,7 +19567,7 @@ function maybeFillTitleFromEnergy(tab) {
       return '<rect x="' + (r(cx) - half) + '" y="' + (r(cy) - half) + '" width="' + side + '" height="' + side +
         '" rx="' + Math.min(corner, half) + '" ' + attributes + '/>';
     };
-    const node = (cx, cy, hex, icon, mirrored = false) => {
+    const node = (cx, cy, hex, icon, mirrored = false, iconColor = hex) => {
       svg += square(cx, cy, L.ring, L.ringCorner, 'fill="' + toneHex(cardRgb) + '"');
       if (frame) {
         svg += square(cx, cy, L.ring - 0.5, L.ringCorner - 0.5, 'fill="none" stroke="' + frameColor + '" stroke-width="1"');
@@ -19438,7 +19575,7 @@ function maybeFillTitleFromEnergy(tab) {
       svg += square(cx, cy, L.disc, L.discCorner, 'fill="' + powerFlowDisc(cardRgb, hex) + '"');
       html += '<i class="mdi mdi-' + escapeHtml(icon) + '" style="position:absolute;left:' + r(cx - L.iconPx / 2) +
         'px;top:' + r(cy - L.iconPx / 2) + 'px;width:' + L.iconPx + 'px;height:' + L.iconPx + 'px;font-size:' + L.iconPx +
-        'px;line-height:' + L.iconPx + 'px;text-align:center;color:' + hex + (mirrored ? ';transform:scaleX(-1)' : '') +
+        'px;line-height:' + L.iconPx + 'px;text-align:center;color:' + iconColor + (mirrored ? ';transform:scaleX(-1)' : '') +
         '"></i>';
     };
     // `parts`: the amount and its unit ('' for none).
@@ -19457,7 +19594,6 @@ function maybeFillTitleFromEnergy(tab) {
         label(x, w, cy, power(known, Math.max(amount.out, amount.in)), align);
         return;
       }
-      const readable = hex => light ? toneHex(toneReadableIcon(powerFlowHexRgb(hex))) : hex;
       label(x, w, cy - up, powerFlowPower(amount.in), align, readable(inColor));
       label(x, w, cy - up + L.valueLine, powerFlowPower(amount.out), align, readable(outColor));
     };
@@ -19479,16 +19615,32 @@ function maybeFillTitleFromEnergy(tab) {
 
     const gap = r(l.ring) + L.valueGap;
     const below = gap + L.valueBelow - (L.valueLine - L.valueBase) + L.valueLine / 2;
-    if (shown.pv) label(r(l.node.pv[0]) + gap, width - L.edge - r(l.node.pv[0]) - gap, l.node.pv[1],
+    // Beside consumers the values of solar and the battery end at the ring
+    // over and under the home, or before their column.
+    const right = !uses.length ? width - L.edge : r(l.uses.column ? l.useX : l.node.home[0]) - r(l.ring) - L.edge;
+    if (shown.pv) label(r(l.node.pv[0]) + gap, right - r(l.node.pv[0]) - gap, l.node.pv[1],
       power(input.hasPv, pv), 'left');
     if (shown.grid) twoWayLabel(L.edge, 2 * (r(l.node.grid[0]) - L.edge), l.node.grid[1] + below, 0,
       input.hasGrid, input.grid, POWER_FLOW_COLORS.grid, POWER_FLOW_COLORS.gridReturn, 'center');
-    const homeHalf = r(width - l.node.home[0]) - L.edge;
+    // Right of its node a value alone or, in a wide tile, under its name.
+    const beside = ([cx, cy], name, parts) => {
+      const x = r(cx) + gap, room = width - L.edge - x, off = l.uses.named ? L.nameOffset : 0;
+      if (l.uses.named) label(x, room, cy - off, [name, ''], 'left;text-overflow:ellipsis');
+      label(x, room, cy + off, parts, 'left');
+    };
     const homeKnown = entity.home ? input.hasHome : flows.homeKnown;
-    if (shown.home) label(r(l.node.home[0]) - homeHalf, 2 * homeHalf, l.node.home[1] + below,
+    const homeHalf = (uses.length ? r(l.node.grid[0]) : r(width - l.node.home[0])) - L.edge;
+    if (shown.home && uses.length && !l.uses.column) {
+      beside(l.node.home, document.querySelector?.('label[for$="_flow_home_entity_picker"]')?.textContent || '',
+        power(homeKnown, flows.home));
+    } else if (shown.home) label(r(l.node.home[0]) - homeHalf, 2 * homeHalf, l.node.home[1] + below,
       power(homeKnown, flows.home), 'center');
+    for (const use of uses) {
+      node(use.at[0], use.at[1], use.color, use.icon || iconOf(use.entity) || POWER_FLOW_USE_ICON, false, readable(use.color));
+      beside(use.at, use.name, power(use.watts !== null, use.watts || 0));
+    }
     if (shown.battery) {
-      twoWayLabel(r(l.node.battery[0]) + gap, width - L.edge - r(l.node.battery[0]) - gap, l.node.battery[1], Math.floor(L.valueLine / 2),
+      twoWayLabel(r(l.node.battery[0]) + gap, right - r(l.node.battery[0]) - gap, l.node.battery[1], Math.floor(L.valueLine / 2),
         input.hasBattery, input.battery, POWER_FLOW_COLORS.batteryOut, POWER_FLOW_COLORS.battery, 'left');
       const charge = powerFlowNumber(values[entity.charge]);
       label(L.edge, r(l.node.battery[0]) - gap - L.edge, l.node.battery[1],
@@ -19578,6 +19730,9 @@ function maybeFillTitleFromWeather(tab) {
       const input = document.getElementById(prefix + '_' + field);
       if (input) input.value = String(data[field] || '');
     }
+    // Days or hours (weatherForecastHours): the draft's word, else the tile's.
+    const forecast = document.getElementById(prefix + '_weather_forecast');
+    if (forecast) forecast.value = (data?.weather_forecast ?? (Number(data?.sensor_decimals) === 1 ? 'hours' : 'days'));
     const popupModeEl = document.getElementById(prefix + '_weather_popup_open_mode');
     if (popupModeEl) popupModeEl.value = (data.popup_open_mode !== undefined) ? String(data.popup_open_mode) : '1';
     const colored = document.getElementById(prefix + '_weather_colored_icons');
@@ -19592,6 +19747,7 @@ function maybeFillTitleFromWeather(tab) {
     for (const field of WEATHER_SENSOR_FIELDS) {
       formData.append(field, document.getElementById(prefix + '_' + field)?.value || '');
     }
+    formData.append('weather_forecast', document.getElementById(prefix + '_weather_forecast')?.value || 'days');
     formData.append('popup_open_mode', document.getElementById(prefix + '_weather_popup_open_mode')?.value || '1');
     const colored = document.getElementById(prefix + '_weather_colored_icons');
     if (colored) formData.append('weather_colored_icons', colored.checked ? '1' : '0');
@@ -19606,6 +19762,8 @@ function maybeFillTitleFromWeather(tab) {
       const input = document.getElementById(prefix + '_' + field);
       if (input) input.value = '';
     }
+    const forecast = document.getElementById(prefix + '_weather_forecast');
+    if (forecast) forecast.value = 'days';
     const popupModeEl = document.getElementById(prefix + '_weather_popup_open_mode');
     if (popupModeEl) popupModeEl.value = '1';
     const colored = document.getElementById(prefix + '_weather_colored_icons');
@@ -19682,10 +19840,13 @@ function maybeFillTitleFromWeather(tab) {
     const day = days.find(entry => entry.d === today);
     if (!day) return name;
     const night = day.up !== undefined ? day.up !== true : (minute < day.r || minute >= day.s);
-    if (!night) return name;
+    return night ? weatherIconAtNight(name) : name;
+  }
+
+  // weather_icons::at_night.
+  function weatherIconAtNight(name) {
     if (name === 'weather-partly-cloudy') return 'weather-night-partly-cloudy';
-    if (name === 'weather-sunny') return 'weather-night';
-    return name;
+    return name === 'weather-sunny' ? 'weather-night' : name;
   }
 
   function parseWeatherPreviewPayload(raw) {
@@ -19705,7 +19866,11 @@ function maybeFillTitleFromWeather(tab) {
       icon: icon ? weatherIconForNow(icon, data.sun, new Date()) : '',
       temperature: weatherPreviewNumber(data.temperature),
       unit: units ? weatherPreviewString(units.temperature) : weatherPreviewString(data.temperature_unit),
-      forecast: Array.isArray(data.forecast) ? data.forecast.filter(entry => entry && typeof entry === 'object') : []
+      forecast: Array.isArray(data.forecast) ? data.forecast.filter(entry => entry && typeof entry === 'object') : [],
+      // The next hours the panel would show, read by the panel itself
+      // (weather_hours::preview_member).
+      hours: Array.isArray(data.hours) ? data.hours.filter(entry => entry && typeof entry === 'object') : [],
+      rainUnit: weatherPreviewString(data.rain_unit) || '%'
     };
   }
 
@@ -19770,6 +19935,30 @@ function maybeFillTitleFromWeather(tab) {
     const gap = weatherForecastGap(textW);
     const days = textW + gap > 0 ? Math.trunc((cardW - gap) / (textW + gap)) : 1;
     return Math.max(1, Math.min(8, days));
+  }
+
+  // Where the forecast's four lines stand (forecast_rows.h, weather_forecast_rows):
+  // equally far from each other, the current weather in the head below two rows.
+  function weatherForecastRows(L, cardH, cellH) {
+    const m = L.rows;
+    const content = m.dayH + m.iconH + 2 * m.valueH;
+    const between = (first, last) => {
+      const room = last - first - content;
+      return {
+        shown: true, stateInHead: false, day: first - m.dayInk,
+        icon: first + m.dayH + Math.trunc((room + 1) / 3) - m.iconInk,
+        high: first + m.dayH + m.iconH + Math.trunc((room * 2 + 1) / 3) - m.valueInk,
+        low: last - m.valueH - m.valueInk
+      };
+    };
+    if (cardH >= L.forecastMinH) {
+      const top = cardH - cellH - L.headroom + L.yOffset + L.padV;
+      return between(top + L.dayTop + m.dayInk, top + L.lowTop + m.valueInk + m.valueH);
+    }
+    const room = cardH - m.headBottom - content;
+    if (room < 5 * m.minGap) return {shown: false, stateInHead: false};
+    const gap = Math.trunc((room + 2) / 5);
+    return {...between(m.headBottom + gap, cardH - gap), stateInHead: true};
   }
 
   // tile_geometry::extent in display pixels.
@@ -19878,17 +20067,21 @@ function maybeFillTitleFromWeather(tab) {
     if (state?.humidity) tempText += ' \u00B7 ' + state.humidity;
     const conditionText = state ? weatherConditionLabel(state.condition) : '--';
     // The card's real size decides (widgets.h): the condition whenever it
-    // fits, below the narrow width only completely; the forecast row from
-    // the device's two-row height.
+    // fits, below the narrow width only completely; the forecast as
+    // weatherForecastRows says.
     let showCondition = conditionText !== '--';
     let room = 0;
     if (showCondition) {
       const gap = L.valueGap * scale;
-      room = width - 2 * L.padH * scale - measure(tempText, valueFont) - measure('|', valueFont) - 2 * gap;
+      room = width - 2 * L.padH * scale - measure(tempText, valueFont) - measure('\u00B7', valueFont) - 2 * gap;
       const conditionWidth = measure(conditionText, valueFont);
       if (cardW < L.conditionNarrowW ? conditionWidth > room : room < L.minConditionRoom * scale) showCondition = false;
     }
-    const showForecast = cardH >= L.forecastMinH;
+    const rows = weatherForecastRows(L, cardH, gridCellH);
+    const showForecast = rows.shown;
+    // The hours the service has, the days where it has none at all.
+    const wantsHours = Number(tile?.sensor_decimals) === 1;
+    const hours = wantsHours && !!state?.hours.length;
     const rowCenter = showForecast ? (gridCellH / 2 + L.valueDy) * scale : height / 2 + L.valueDy * scale;
     const htmlSpan = (cls, inner, f, extra = '') => '<span class="' + cls + '" style="' + fontCss(f) +
       'top:' + f.shift.toFixed(2) + 'px;' + extra + '">' + inner + '</span>';
@@ -19899,23 +20092,49 @@ function maybeFillTitleFromWeather(tab) {
       ? escapeHtml(weatherPreviewTemp(state.temperature)) + '<span class="tile-unit" style="' + valueUnitStyle(L.value.px) +
         '">' + escapeHtml(state.unit) + '</span>'
       : escapeHtml(tempText);
-    let html = '<div class="weather-preview-row" style="top:' + (rowCenter - valueFont.line / 2 - 3).toFixed(2) +
-      'px;height:' + valueFont.line.toFixed(2) + 'px;gap:' + px(L.valueGap) + '">';
-    if (showCondition) {
-      html += textSpan('weather-preview-condition', conditionText, valueFont, 'max-width:' + Math.max(0, room).toFixed(2) + 'px;');
-      if (tempText !== '--') html += textSpan('weather-preview-separator', '|', valueFont);
+    // Below two rows the current weather is the state in the head, like every
+    // tile's: in a smaller font where it has to, the temperature alone where
+    // even that is too long (update_weather_tile_state).
+    el.classList.toggle('weather-head', rows.stateInHead);
+    let html = '';
+    if (rows.stateInHead) {
+      const roomInHead = (cardW - L.headRoom) * scale;
+      const sizes = L.stateSizes;
+      const fit = text => sizes.find(size => measure(text, {size: size * scale}) <= roomInHead);
+      let line = conditionText !== '--' ? conditionText + ' \u00B7 ' + tempText : tempText;
+      if (!fit(line)) line = tempText;
+      const size = fit(line) || sizes[sizes.length - 1];
+      html = '<div class="tile-weather-state"' + (size === sizes[0] ? '' :
+        ' style="font-size:' + (size * scale).toFixed(2) + 'px"') + '>' +
+        (state?.humidity ? escapeHtml(line) : unitTextHtml(line)) + '</div>';
+    } else {
+      html = '<div class="weather-preview-row" style="top:' + (rowCenter - valueFont.line / 2 - 3).toFixed(2) +
+        'px;height:' + valueFont.line.toFixed(2) + 'px;gap:' + px(L.valueGap) + '">';
+      if (showCondition) {
+        html += textSpan('weather-preview-condition', conditionText, valueFont, 'max-width:' + Math.max(0, room).toFixed(2) + 'px;');
+        if (tempText !== '--') html += textSpan('weather-preview-separator', '\u00B7', valueFont);
+      }
+      html += htmlSpan('weather-preview-temp', tempHtml, valueFont) + '</div>';
     }
-    html += htmlSpan('weather-preview-temp', tempHtml, valueFont) + '</div>';
 
     // Forecast columns, spread evenly over the card, the row anchored to the
     // card's bottom like on the device.
-    const count = showForecast ? weatherForecastCount(cardW, L.forecastTextW) : 0;
+    const textW = wantsHours ? L.hoursTextW : L.forecastTextW;
+    const count = showForecast ? weatherForecastCount(cardW, textW) : 0;
     if (count > 0) {
       const today = weatherLocalToday(now);
       const slots = Array.from({length: count}, () => null);
       let base = today;
       let fallback = 0;
-      for (const entry of state ? state.forecast : []) {
+      if (hours && state) {
+        state.hours.slice(0, count).forEach((entry, i) => {
+          const icon = normalizeMdiIconName(weatherPreviewString(entry.i)) ||
+            WEATHER_CONDITION_ICONS[weatherPreviewString(entry.c).trim().toLowerCase()] || '';
+          slots[i] = {day: weatherPreviewString(entry.l), icon: entry.n ? weatherIconAtNight(icon) : icon,
+            high: weatherPreviewNumber(entry.t), low: weatherPreviewNumber(entry.r)};
+        });
+      }
+      for (const entry of state && !hours ? state.forecast : []) {
         const datetime = weatherPreviewString(entry.datetime);
         let dateLocal = weatherPreviewString(entry.date_local);
         if (!dateLocal && datetime.length >= 10) dateLocal = datetime.slice(0, 10);
@@ -19924,7 +20143,8 @@ function maybeFillTitleFromWeather(tab) {
         const conditionIcon = WEATHER_CONDITION_ICONS[weatherPreviewString(entry.condition).trim().toLowerCase()] || '';
         const slot = {
           dateLocal,
-          day: datetime ? weatherWeekdayShort(datetime) : '',
+          // The local date's day, as on the device: datetime is UTC (#214).
+          day: dateLocal ? weatherWeekdayShort(dateLocal) : '',
           icon: normalizeMdiIconName(weatherPreviewString(entry.icon)) || conditionIcon,
           high: weatherPreviewNumber(entry.temperature),
           low
@@ -19946,27 +20166,26 @@ function maybeFillTitleFromWeather(tab) {
       // Even room around the days' widest text, each column centred on its
       // day (renderer.cpp), in display pixels with the device's integer
       // division so the columns do not drift apart from the device's.
-      const textW = L.forecastTextW;
       const spacing = Math.trunc((cardW - count * textW) / (count + 1));
       const columnLeft = i => (spacing + Math.trunc(textW / 2) + i * (textW + spacing) - Math.trunc(L.colW / 2)) * scale;
-      const rowTop = height - (gridCellH + L.headroom - L.yOffset) * scale;
-      const contentTop = rowTop + L.padV * scale;
       const contentW = (L.colW - 2 * L.padH) * scale;
       const dayFont = font(L.day);
       const tempFont = font(L.temp);
       const unitFont = font(L.unit);
-      const unitText = L.unitGap + (state?.unit || '°C');
+      const tempUnitText = L.unitGap + (state?.unit || '°C');
+      const lowUnitText = hours ? L.unitGap + (state?.rainUnit || '%') : tempUnitText;
       const baseDay = weatherIsoParts(base);
       for (let i = 0; i < count; ++i) {
         const slot = slots[i];
         const left = columnLeft(i) + L.padH * scale;
         const displayDate = slot?.dateLocal || (baseDay !== null ? weatherIsoDate(baseDay + i * 86400000) : '');
         let dayText = slot?.day || '';
-        if ((i === 0 && (slot || displayDate)) || displayDate === today) dayText = WEATHER_I18N.today;
+        if (hours) dayText = slot?.day || '';
+        else if ((i === 0 && (slot || displayDate)) || displayDate === today) dayText = WEATHER_I18N.today;
         else if (!dayText && displayDate) dayText = weatherWeekdayShort(displayDate);
         // Until a first state arrives the device shows white placeholders.
         if (!state) dayText = '';
-        html += '<div class="weather-preview-day" style="' + at(left, contentTop + L.dayTop * scale + dayFont.shift) +
+        html += '<div class="weather-preview-day" style="' + at(left, rows.day * scale + dayFont.shift) +
           'width:' + contentW.toFixed(2) + 'px;' + fontCss(dayFont) +
           // The text role through CSS: a tile on its own surface (the dark
           // design) carries its role values, also when a live edit draws the
@@ -19976,10 +20195,10 @@ function maybeFillTitleFromWeather(tab) {
         if (slot.icon) {
           const svg = colored ? weatherIconSvg(slot.icon, false) : '';
           html += '<div class="weather-preview-icon" style="' +
-            at(left, contentTop + (L.iconTop + L.iconEmDy) * scale) + 'width:' + contentW.toFixed(2) + 'px;">' +
+            at(left, (rows.icon + L.iconEmDy) * scale) + 'width:' + contentW.toFixed(2) + 'px;">' +
             (svg || '<i class="mdi mdi-' + escapeHtml(slot.icon) + '"></i>') + '</div>';
         }
-        for (const [value, top] of [[slot.high, L.tempTop], [slot.low, L.lowTop]]) {
+        for (const [value, top, unitText] of [[slot.high, rows.high, tempUnitText], [slot.low, rows.low, lowUnitText]]) {
           if (value === null) continue;
           const text = weatherPreviewTemp(value);
           let valueWidth = measure(text, tempFont);
@@ -20001,7 +20220,7 @@ function maybeFillTitleFromWeather(tab) {
             if (x < 0) x = 0;
             if (x + total > contentW) x = contentW - total;
           }
-          const y = contentTop + top * scale;
+          const y = top * scale;
           html += '<div class="weather-preview-temp-value" style="' + at(left + x, y + tempFont.shift) + fontCss(tempFont) + '">' +
             escapeHtml(text) + '</div>';
           html += '<div class="weather-preview-temp-unit" style="' +
@@ -20010,7 +20229,7 @@ function maybeFillTitleFromWeather(tab) {
         }
       }
     }
-    el.querySelectorAll(':scope > .weather-preview-row, :scope > .weather-preview-day, ' +
+    el.querySelectorAll(':scope > .weather-preview-row, :scope > .tile-weather-state, :scope > .weather-preview-day, ' +
       ':scope > .weather-preview-icon, :scope > .weather-preview-temp-value, ' +
       ':scope > .weather-preview-temp-unit').forEach(node => node.remove());
     const handles = el.querySelector(':scope > .tile-resize-handle');
@@ -20304,7 +20523,7 @@ function maybeFillTitleFromSwitch(tab) {
   const SWITCH_CHOICE_FIELDS = ['switch_style', 'switch_value_font', 'switch_popup_open_mode', 'climate_view', 'media_layout',
     'cover_value_font', 'lock_value_font', 'alarm_value_font', 'fan_value_font', 'vacuum_value_font', 'vacuum_layout',
     'camera_source', 'camera_display', 'camera_fit',
-    'camera_head', 'camera_tap', 'switch_orientation', 'fan_orientation', 'sensor_layout', 'sensor_form',
+    'camera_head', 'camera_tap', 'camera_large', 'switch_orientation', 'fan_orientation', 'sensor_layout', 'sensor_form',
     'sensor_orientation', 'sensor_ring', 'sensor_place', 'sensor_value_font', 'sensor_popup_open_mode',
     'energy_value_font', 'energy_display_mode', 'energy_popup_open_mode'];
 
@@ -22156,6 +22375,28 @@ function maybeFillTitleFromMedia(tab) {
             subtitleY: titleY + titleHeight + gap};
   }
 
+  // Below two rows (content_layout.cpp set_low_layout, cover_geometry.h low):
+  // the cover under the head, the texts and the buttons beside it; a card too
+  // narrow for that shows no cover.
+  function mediaPreviewLowLayout(L, width, height, coverVisible, hasSubtitle) {
+    const columnEnd = width - L.coverLeft;
+    const leastStep = Math.min(L.buttonSide, Math.trunc(L.button * 7 / 8));
+    const bottom = height + L.buttonBottom;
+    const side = Math.min(L.maxCover, bottom - L.coverTop, columnEnd - L.textAfterCover - L.button - 2 * leastStep);
+    const fits = side >= Math.trunc(L.button * 5 / 4);
+    const beside = coverVisible && fits;
+    const columnX = side + L.textAfterCover;
+    const textX = beside ? columnX : L.textLeft;
+    const first = beside ? bottom - side : L.coverTop;
+    const room = bottom - L.button - first - L.title.line - (hasSubtitle ? L.subtitle.line : 0);
+    const gap = hasSubtitle ? Math.max(0, Math.min(room, L.subtitleGap)) : 0;
+    const titleY = beside ? first : first + Math.max(0, Math.trunc((room - gap) / 2));
+    return {side: fits ? side : 0, top: bottom - side, textX, textWidth: Math.max(1, width - textX - L.textRight),
+      barsY: titleY, titleY, subtitleY: titleY + L.title.line + gap,
+      step: beside ? Math.min(L.buttonSide, Math.trunc((columnEnd - columnX - L.button) / 2)) : L.buttonSide,
+      buttonsX: beside ? Math.trunc((columnX + columnEnd) / 2) - Math.trunc(width / 2) : 0};
+  }
+
   // "From cover" (tile_icon_source.cpp apply_cover): the icon takes the color
   // the panel sampled from the cover it shows (a former cover tile tint too,
   // tile_icon_colors::cover_colors_icon); a rule's icon color wins. "Fill"
@@ -22264,14 +22505,17 @@ function maybeFillTitleFromMedia(tab) {
     const subtitleFont = font(L.subtitle);
     // The playing bars while a song plays or pauses (update_media_tile_state).
     const playerState = String(state?.state || '').trim().toLowerCase();
-    const hasBars = playerState === 'playing' || playerState === 'paused';
-    const plain = mediaPreviewTextLayout(L, width, height, large, false, !!subtitle, hasBars);
-    const covered = mediaPreviewTextLayout(L, width, height, large, true, !!subtitle, hasBars);
+    const low = spanH < 2;
+    const hasBars = !low && (playerState === 'playing' || playerState === 'paused');
+    const plain = low ? mediaPreviewLowLayout(L, width, height, false, !!subtitle)
+      : mediaPreviewTextLayout(L, width, height, large, false, !!subtitle, hasBars);
+    const covered = low ? mediaPreviewLowLayout(L, width, height, true, !!subtitle)
+      : mediaPreviewTextLayout(L, width, height, large, true, !!subtitle, hasBars);
     const textStyle = (layout, y, f) => at(layout.textX, y) + 'width:' + (layout.textWidth * scale).toFixed(2) + 'px;' +
       fontCss(f) + 'margin-top:' + f.shift.toFixed(2) + 'px;';
 
     let html = '';
-    const hasCover = !!state?.cover && /^(https?:|data:image\/)/i.test(state.cover);
+    const hasCover = plain.side > 0 && !!state?.cover && /^(https?:|data:image\/)/i.test(state.cover);
     // The artwork already shown stays: a re-render (sensor refresh, layout)
     // only moves it, so it never blinks away until a new copy has loaded
     // (user 2026-10-08). A new artwork shows once it loaded.
@@ -22325,16 +22569,18 @@ function maybeFillTitleFromMedia(tab) {
       for (const [offset, icon, primary, visible] of [[-sideOffset, 'skip-previous', false, shown.previous],
         [0, playing ? 'pause' : 'play', true, shown.playPause], [sideOffset, 'skip-next', false, shown.next]]) {
         if (!visible) continue;
-        const x = Math.trunc((width - L.button) / 2) + offset;
+        // In a low card the buttons move beside the cover with the texts.
+        const buttonStyle = layout => at(Math.trunc((width - L.button) / 2) +
+            (low ? layout.buttonsX + Math.sign(offset) * layout.step : offset), buttonY) +
+          'width:' + (L.button * scale).toFixed(2) + 'px;height:' + (L.button * scale).toFixed(2) + 'px;';
         html += '<div class="media-preview-control' + (primary ? ' media-preview-play' : '') +
-          (unavailable ? ' media-preview-disabled' : '') + '" style="' + at(x, buttonY) +
-          'width:' + (L.button * scale).toFixed(2) + 'px;height:' + (L.button * scale).toFixed(2) + 'px;' +
-          '">' +
+          (unavailable ? ' media-preview-disabled' : '') + '" style="' + buttonStyle(titleLayout) + '"' +
+          (low ? ' data-cover-style="' + escapeHtml(buttonStyle(covered)) + '"' : '') + '>' +
           '<i class="mdi mdi-' + icon + '" style="top:' + iconTop.toFixed(2) + 'px"></i></div>';
       }
       // The speaker on the cover's left edge, the three dots mirrored on the
       // right (tile_extras.cpp); they open their boxes only on the panel.
-      const extras = mediaPreviewExtras(state, (Number(tile?.key_code) || 0) & 3);
+      const extras = mediaPreviewExtras(state, low ? 0 : (Number(tile?.key_code) || 0) & 3);
       const level = Number(state?.volume) || 0;
       const speaker = level <= 0 ? 'volume-off' : level < 0.35 ? 'volume-low' : level < 0.7 ? 'volume-medium' : 'volume-high';
       for (const [x, icon, visible] of [[L.coverLeft, speaker, extras.volume],
@@ -24580,6 +24826,10 @@ function maybeFillTitleFromMedia(tab) {
         addAutomatic(CLIMATE_TILE_CONTENT.HVAC_MODE);
       }
     }
+    // Neither a temperature nor a target: the mode, not an empty tile.
+    if (!automatic.length && !header && state.mode) {
+      addAutomatic(CLIMATE_TILE_CONTENT.HVAC_MODE);
+    }
 
     const slotForKind = (kind) => {
       switch (kind) {
@@ -24897,16 +25147,18 @@ function maybeFillTitleFromMedia(tab) {
   // sensor_decimals its placement (0 fill, 1 fit, 2 original), image_slideshow_sec
   // a camera's interval or 1 for its video, key_code the transparency of the circle and the
   // title pill, key_modifier bit 0 a tap opens the full screen, bit 1 the
-  // light and bit 2 the dark head (neither: the design's). The form sends camera_display
-  // (0 icon, 1 picture, 2 video), camera_fit,
-  // camera_every, camera_transparency, camera_head and camera_tap
-  // (web_handler.cpp).
+  // light and bit 2 the dark head (neither: the design's), bit 4 a picture in the
+  // popup and the full screen, sensor_gauge_min its own interval (0: the tile's).
+  // The form sends camera_display (0 icon, 1 picture, 2 video), camera_fit,
+  // camera_every, camera_transparency, camera_head, camera_tap, camera_large and
+  // camera_large_every (web_handler.cpp).
   const CAMERA_FITS = ['fill', 'fit', 'original'];
   const CAMERA_TAP_FULL = 1;
   const CAMERA_HEAD_LIGHT = 2;
   const CAMERA_HEAD_DARK = 4;
   // With several entries the tile shows the one last chosen in the popup.
   const CAMERA_LAST_CHOSEN = 8;
+  const CAMERA_LARGE_PICTURE = 16;
 
   const CAMERA_SHOWS_LIVE = '2';
   // image_slideshow_sec of a tile that shows the camera's video (picture.h live()).
@@ -24915,6 +25167,12 @@ function maybeFillTitleFromMedia(tab) {
   function cameraEvery(value) {
     const seconds = Math.round(Number(value));
     return seconds >= 3 && seconds <= 60 ? seconds : 10;
+  }
+
+  // The popup's and the full screen's interval; a tile from before it had one
+  // (v0.9.14b40) shows them at its own.
+  function cameraLargeEvery(value, every) {
+    return Number(value) >= 3 ? cameraEvery(value) : cameraEvery(every);
   }
 
   function cameraTransparency(value) {
@@ -24935,6 +25193,8 @@ function maybeFillTitleFromMedia(tab) {
         transparency: cameraTransparency(tile.camera_transparency),
         head: ['dark', 'light'].includes(tile.camera_head) ? tile.camera_head : 'auto',
         tap: String(tile.camera_tap) === '1' ? '1' : '0',
+        large: String(tile.camera_large) === '1' ? '1' : '0',
+        largeEvery: cameraLargeEvery(tile.camera_large_every, tile.camera_every),
         shows: tile.camera_shows === 'last' ? 'last' : ''
       };
     }
@@ -24947,6 +25207,8 @@ function maybeFillTitleFromMedia(tab) {
       transparency: cameraTransparency(tile?.key_code),
       head: (flags & CAMERA_HEAD_LIGHT) ? 'light' : (flags & CAMERA_HEAD_DARK) ? 'dark' : 'auto',
       tap: (flags & CAMERA_TAP_FULL) ? '1' : '0',
+      large: (flags & CAMERA_LARGE_PICTURE) ? '1' : '0',
+      largeEvery: cameraLargeEvery(tile?.sensor_gauge_min, tile?.image_slideshow_sec),
       shows: (flags & CAMERA_LAST_CHOSEN) ? 'last' : ''
     };
   }
@@ -24955,9 +25217,10 @@ function maybeFillTitleFromMedia(tab) {
     return !options?.picture ? '0' : options.live ? CAMERA_SHOWS_LIVE : '1';
   }
 
-  // key_modifier of the options (picture.h kTapFullScreen, kHeadLight, kHeadDark).
+  // key_modifier of the options (picture.h kTapFullScreen, kHeadLight, kHeadDark, kLargePicture).
   function cameraOptionFlags(options) {
     return (options?.tap === '1' ? CAMERA_TAP_FULL : 0) | (options?.shows === 'last' ? CAMERA_LAST_CHOSEN : 0) |
+      (options?.large === '1' ? CAMERA_LARGE_PICTURE : 0) |
       (options?.head === 'light' ? CAMERA_HEAD_LIGHT : options?.head === 'dark' ? CAMERA_HEAD_DARK : 0);
   }
 
@@ -24973,13 +25236,16 @@ function maybeFillTitleFromMedia(tab) {
       transparency: cameraTransparency(value('camera_transparency')),
       head: ['dark', 'light'].includes(value('camera_head')) ? value('camera_head') : 'auto',
       tap: value('camera_tap') === '1' ? '1' : '0',
+      large: value('camera_large') === '1' ? '1' : '0',
+      largeEvery: cameraLargeEvery(value('camera_large_every'), value('camera_every')),
       shows: value('camera_shows') === 'last' ? 'last' : ''
     };
   }
 
-  // The rows of a picture show only with "Picture" and "Live"; the interval and
-  // "Live" only with a Home Assistant camera in the list (an image entity sends
-  // each new picture at once, the Bridge's own cameras too).
+  // The rows of a picture show only with "Picture" and "Live"; "Live", what the
+  // popup shows and the intervals only with a Home Assistant camera in the list (an
+  // image entity sends each new picture at once, the Bridge's own cameras too).
+  // Each interval only with "Picture" right above it.
   function syncCameraFields(tab) {
     const editor = cameraEditor(tab);
     const camera = editor.tile === 'h' && editor.rows.h.some(row => String(row.value).startsWith('camera.'));
@@ -24989,7 +25255,9 @@ function maybeFillTitleFromMedia(tab) {
     if (live) live.hidden = !camera;
     const options = cameraPictureOptions(tab);
     document.getElementById(tab + '_camera_picture_fields')?.classList.toggle('hidden', !options.picture);
-    document.getElementById(tab + '_camera_every_row')?.classList.toggle('hidden', !camera || options.live);
+    document.getElementById(tab + '_camera_every_row')?.classList.toggle('hidden', !camera || options.live || !options.picture);
+    document.getElementById(tab + '_camera_large_row')?.classList.toggle('hidden', !camera);
+    document.getElementById(tab + '_camera_large_every_row')?.classList.toggle('hidden', !camera || options.large !== '1');
     const output = document.getElementById(tab + '_camera_transparency_value');
     if (output) output.textContent = options.transparency + ' %';
     if (typeof syncSwitchChoices === 'function') syncSwitchChoices(tab);
@@ -25028,6 +25296,8 @@ function maybeFillTitleFromMedia(tab) {
     set('camera_transparency', options.transparency);
     set('camera_head', options.head);
     set('camera_tap', options.tap);
+    set('camera_large', options.large);
+    set('camera_large_every', options.largeEvery);
     set('camera_source', source);
     renderCameraEntries(tab);
     cameraSyncTile(tab);
@@ -25048,6 +25318,8 @@ function maybeFillTitleFromMedia(tab) {
     formData.append('camera_transparency', String(options.transparency));
     formData.append('camera_head', options.head);
     formData.append('camera_tap', options.tap);
+    formData.append('camera_large', options.large);
+    formData.append('camera_large_every', String(options.largeEvery));
     saveIconColorFields(tab, formData);
   }
   function resetCameraFields(tab) {
@@ -25067,6 +25339,8 @@ function maybeFillTitleFromMedia(tab) {
     set('camera_transparency', '0');
     set('camera_head', 'auto');
     set('camera_tap', '0');
+    set('camera_large', '0');
+    set('camera_large_every', '10');
     set('camera_source', 'h');
     renderCameraEntries(tab);
     syncCameraFields(tab);

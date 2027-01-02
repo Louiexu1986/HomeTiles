@@ -119,6 +119,8 @@ struct DeviceConfig {
   bool head_messages = true;
   bool head_timers = true;
   bool head_mic_dot = true;
+  // The swipes of the screen, all of them (swipe_gestures.h, Global tab).
+  bool swipes = true;
   // Home's own title and icon in its head (the head bar tab, user
   // 2026-10-13); empty = "Home" in the panel's language and the house.
   char head_title[32];
@@ -147,10 +149,12 @@ struct DeviceConfig {
   uint16_t popup_close_seconds;  // Seconds without a touch (5-3600)
   // Dimmer or off at night (#75, night_mode.h). Off from the start.
   night_mode::Settings night;
-  // Pages go with the finger (display_slide.h). Off from the start on every
-  // device (user 2026-12-24): a swipe shows the new page at once, which is
-  // quicker; who likes the other one switches it on (Settings > Display).
-  bool page_slide = false;
+  // Pages go with the finger (display_slide.h). On from the start on every
+  // device (user 2026-12-27); switched off in Settings > Display a swipe shows
+  // the new page at once.
+  bool page_slide = true;
+  // Home Assistant may change the dashboard (web_admin_remote.h).
+  bool ha_setup = false;
   bool auto_sleep_battery_enabled;     // Auto-sleep enabled on battery power?
   uint16_t auto_sleep_battery_seconds; // Seconds until auto-sleep (5-3600)
   uint8_t status_time_font_size;      // 24 or 48
@@ -170,12 +174,10 @@ struct DeviceConfig {
   // Where Settings is parked (user 2026-10-13: each layout decides), bit n
   // for layout n (kSettingsParkedAll).
   uint8_t settings_parked;
+  // Parts of the stored access record; the swipes themselves are the same on
+  // every panel (swipe_gestures.h).
   bool settings_swipe_enabled;
   uint8_t settings_reveal_edge;
-  // The other edge swipes (swipe_gestures.h): an edge 0..3 or kEdgeOff.
-  uint8_t home_swipe_edge;
-  uint8_t back_swipe_edge;
-  uint8_t screensaver_swipe_edge;
   uint8_t settings_pin_salt[pin_access::kSaltSize];
   uint8_t settings_pin_hash[pin_access::kHashSize];
   char settings_pin_value[pin_access::kUserPinMaxDigits + 1];
@@ -209,6 +211,7 @@ public:
   bool savePopupClose(bool enabled, uint16_t seconds);
   bool saveNight(const night_mode::Settings& night);
   bool savePageSlide(bool enabled);
+  bool saveHaSetup(bool enabled);
   bool saveScreensaverBrightness(uint8_t brightness_pct);
   bool saveTileBorders(bool enabled);
   bool saveLayout(uint8_t layout);
@@ -221,6 +224,7 @@ public:
   bool saveHeadMessages(bool enabled);
   bool saveHeadTimers(bool enabled);
   bool saveHeadMicDot(bool enabled);
+  bool saveSwipes(bool enabled);
   // Home's own head title and icon (empty = automatic), stored at once.
   bool saveHomeHead(const String& title, const String& icon);
   bool saveRadarSource(const String& url);

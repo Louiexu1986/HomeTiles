@@ -14,7 +14,7 @@ import path from 'node:path';
 import vm from 'node:vm';
 import {spawnSync} from 'node:child_process';
 import {cppFunctionDefinitions} from '../../lib/cpp-source.mjs';
-import {readTextFileOverFs} from '../../lib/stored-file.mjs';
+import {readTextFileOverFs, textsInOldFiles} from '../../lib/stored-file.mjs';
 import {readAdminDeliverySource, readRepoFile, repoRoot, inlineScriptSafe} from '../../lib/admin-source.mjs';
 import {runDomHarness} from '../../lib/headless-dom.mjs';
 
@@ -166,10 +166,12 @@ const fn = name => {
 };
 assert.ok(fn('TileConfig::loadGrid').includes('applyIconColorsFromSd(folder_id, grid);'), 'Load applies the sidecar');
 assert.ok(fn('TileConfig::saveGridInPlace').includes('working.tiles[i].icon_colors = normalizeTileIconColors('), 'Save normalizes');
-assert.ok(fn('TileConfig::saveGridInPlace').includes('if (!writeIconColorsSd(folder_id, grid_idx, tile.icon_colors)) {'), 'Save writes the sidecar');
+assert.ok(fn('TileConfig::saveGridInPlace').includes('collectPageTexts(working, texts)') &&
+  fn('collectPageTexts').includes('add(Kind::Colors, tile.icon_colors, tile_icon_colors::kMaxRecordBytes);'), 'Save writes them with the page');
+assert.ok(fn('readIconColorsSd').includes('pageText(folder_id, page_texts::Kind::Colors, index, out)'), 'and they are read from there');
 assert.ok(fn('TileConfig::deleteFolder').includes('writeIconColorsSd(id, i, "");'), 'Folder deletion removes sidecars');
 assert.ok(fn('ensureSidecarIndexBuilt').includes('scanSidecarDir(kIconColorPathDir, g_icon_color_sidecar_keys);'));
-assert.ok(config.includes('stored_colors != tile.icon_colors'), 'The S3 no-op check compares the sidecar');
+assert.ok(fn('packedGridMatchesStored').includes('same(end.data(), end.size())'), 'The S3 no-op check compares the texts too');
 const policy = read('src/types/tile_type_policy.h');
 assert.match(policy, /tileTypeIconColorsByValue\(int type\) \{\s*return type == TILE_SENSOR \|\| type == TILE_ENERGY \|\| type == TILE_NUMBER;/);
 assert.match(policy, /tileTypeIconColorsByState\(int type\) \{\s*return type == TILE_SENSOR \|\| type == TILE_BINARY_SENSOR \|\| type == TILE_SELECT \|\|\s*type == TILE_DATETIME;/);
@@ -188,7 +190,7 @@ assert.match(renderer, /if \(tile && tile->icon_colors\.length\(\)\) \{\s*tile_i
 assert.match(renderer, /if \(g_build_grid\) return &g_build_grid->tiles\[index\];\s*return &tileConfig\.getActiveGrid\(\)\.tiles\[index\];/,
   'State updates read the grid that is being built');
 const unified = code(read('src/ui/tabs/tiles/tab_tiles_unified.cpp'));
-const build = unified.slice(unified.indexOf('static bool advance_page_build('), unified.indexOf('tile_renderer_snapshot_tab0(&entry.widgets);'));
+const build = unified.slice(unified.indexOf('static bool advance_page_build('), unified.lastIndexOf('tile_renderer_use_tables(shown_tables);'));
 assert.match(build, /tile_renderer_set_build_grid\(&config\);\s*render_tile_grid_begin\(entry\.grid, config,[\s\S]*render_grid_tile\(entry\.grid, config,[\s\S]*enqueue_cached_tile_state\(grid_type, config\.tiles\[build\.next\], build\.next, false\);\s*process_waiting_tile_updates\(\);[\s\S]*tile_renderer_set_build_grid\(nullptr\);/,
   'Hidden folder builds (preloads) resolve icon colors from their own tiles, not the visible folder');
 const control = code(read('src/types/value/value_control.cpp'));
@@ -325,7 +327,7 @@ SidecarTexts g_image_sidecar_texts,g_entity_sidecar_texts,g_title_sidecar_texts,
 struct SidecarTextsGuard{SidecarTextsGuard(){}~SidecarTextsGuard(){}};
 struct Tile {TileType type=TILE_EMPTY;String icon_colors;};struct TileGridConfig{Tile tiles[TILES_PER_GRID];};
 ${normalizeTile}
-` + readTextFileOverFs + ['removeIfThere','dirReady','sidecarKey','legacySidecarKey', 'sidecarKeyPresent', 'sidecarKeyAdd', 'sidecarTextCached', 'sidecarTextStore', 'sidecarTextForget', 'sidecarTextsFor', 'sidecarKeyRemove', 'scanSidecarDir', 'ensureSidecarIndexBuilt',
+` + readTextFileOverFs + textsInOldFiles + ['removeIfThere','dirReady','sidecarKey','legacySidecarKey', 'sidecarKeyPresent', 'sidecarKeyAdd', 'sidecarTextCached', 'sidecarTextStore', 'sidecarTextForget', 'sidecarTextsFor', 'sidecarKeyRemove', 'scanSidecarDir', 'ensureSidecarIndexBuilt',
     'tmpPathFor', 'backupPathFor', 'replaceFileWithPreparedTmp', 'writeTextFile', 'readStoredText', 'removeStoredText', 'iconColorPathFile', 'readIconColorsSd',
     'writeIconColorsSd', 'applyIconColorsFromSd'].map(fn).join('\n') + String.raw`
 std::string norm(const char* in,bool bar,bool rows){char out[tile_icon_colors::kMaxRecordBytes+1];tile_icon_colors::normalize(in,out,sizeof(out),bar,rows);return out;}
@@ -508,7 +510,7 @@ ${block}</div><pre id="result"></pre><script>
 const nativeListen=document.addEventListener.bind(document);document.addEventListener=(name,...args)=>{if(name!=='DOMContentLoaded')nativeListen(name,...args);};
 const APP_I18N={},CLIMATE_I18N={},BINARY_SENSOR_I18N={},GRID_COLS=7,GRID_ROWS=5,TILES_PER_GRID=35,ADMIN_WEB_SESSION_TOKEN='test';
 const TILE_TYPE_REGISTRY=${JSON.stringify(Object.assign({0: {}}, registry))};
-const TILE_TABS=[],TAB_BY_FOLDER={},FOLDER_BY_TAB={},SCREENSAVER_FOLDER_ID=65535,SCREENSAVER_TILE_DEFAULT_OPACITY=0,SCREENSAVER_TILE_DEFAULT_COLOR='#000000',MEDIA_TILE_TYPE=15,MEDIA_TILE_MIN_SPAN=2,MEDIA_TILE_MAX_SPAN=3;
+const TILE_TABS=[],TAB_BY_FOLDER={},FOLDER_BY_TAB={},SCREENSAVER_FOLDER_ID=65535,SCREENSAVER_TILE_DEFAULT_OPACITY=0,SCREENSAVER_TILE_DEFAULT_COLOR='#000000',MEDIA_TILE_TYPE=15,MEDIA_TILE_MIN_SPAN=2,MEDIA_TILE_MIN_SPAN_H=1.5,MEDIA_TILE_MAX_SPAN=3;
 window.fetch=async()=>({json:async()=>({success:true})});
 ${inlineScriptSafe(readAdminDeliverySource())}
 try{

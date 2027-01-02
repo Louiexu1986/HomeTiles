@@ -203,6 +203,15 @@ struct Window {
 DRAM_ATTR bool g_is_card = false;
 DRAM_ATTR card_grow::Run g_run;
 DRAM_ATTR Window g_windows[card_grow::kMostSizes];
+// A list: the picture on show, or about to be, and room for the next one.
+DRAM_ATTR bool g_is_list = false;
+DRAM_ATTR p4_dsi_slide::RowFrame g_list_pictures[2];
+DRAM_ATTR volatile uint8_t g_list_wanted = 0;
+DRAM_ATTR volatile bool g_list_new = false;
+bool g_list_held = false;
+ListSide g_list_side;
+const uint16_t* g_list_screen = nullptr;
+bool g_list_lies = false;
 
 __attribute__((always_inline)) inline void set_bridge(const BridgeWay& way) {
   if (MIPI_DSI_BRIDGE.dma_flow_ctrl.val != way.flow) MIPI_DSI_BRIDGE.dma_flow_ctrl.val = way.flow;
@@ -349,6 +358,19 @@ __attribute__((always_inline)) inline void compose_card(p4_dsi_slide::RowFrame& 
   p4_dsi_slide::compose_window(frame, g_panel, window.at, window.rounding, g_to, g_from);
 }
 
+// Loops and no memcpy: also while a flash write has the cache off.
+__attribute__((always_inline)) inline void copy_picture(p4_dsi_slide::RowFrame& to, const p4_dsi_slide::RowFrame& from) {
+  for (uint32_t b = 0; b < from.count; ++b) {
+    to.bands[b].end = from.bands[b].end;
+    to.bands[b].count = from.bands[b].count;
+    for (uint32_t i = 0; i < from.bands[b].count; ++i) {
+      to.bands[b].pieces[i].base = from.bands[b].pieces[i].base;
+      to.bands[b].pieces[i].bytes = from.bands[b].pieces[i].bytes;
+    }
+  }
+  to.count = from.count;
+}
+
 // The next picture for the work pages, in their task.
 struct Composed {
   int32_t place = INT32_MIN;
@@ -402,11 +424,17 @@ bool IRAM_ATTR picture_done(dw_gdma_channel_handle_t channel, const dw_gdma_tran
   }
   if (g_row_by_row) {
     portENTER_CRITICAL_ISR(&g_lock);
-    const int32_t place = g_is_card ? g_run.next() : g_motion.next(now);
+    const int32_t place = g_is_card ? g_run.next() : g_is_list ? 0 : g_motion.next(now);
+    if (g_is_list && g_list_new) {
+      copy_picture(g_feed.frame, g_list_pictures[g_list_wanted]);
+      g_list_new = false;
+    }
     portEXIT_CRITICAL_ISR(&g_lock);
     // The head turns to the new page's when that one will stay, or is mostly in.
     const bool new_head = g_opened && (g_forward || place * 2 > g_length);
-    if (g_is_card) {
+    if (g_is_list) {
+      // As it was put together.
+    } else if (g_is_card) {
       compose_card(g_feed.frame, place);
     } else if (!g_plain) {
       p4_dsi_slide::compose_rows(g_feed.frame, g_panel, g_way, place, g_from, g_to, new_head ? g_to : g_from, g_moving, g_coming);
@@ -546,6 +574,7 @@ void give_back(bool announce = true) {
   g_ending = false;
   g_active = false;
   g_ready = false;
+  g_list_held = false;
   p4_work_slide::end();
   auto* list = field<dw_gdma_link_list_handle_t>(static_cast<void*>(g_config.panel), kPanelLists + 4 * shown);
   dw_gdma_block_markers_t marks = {};
@@ -665,6 +694,7 @@ bool start(const Start& start, int kind, int32_t strip) {
   drop_copies();
   g_both = false;
   g_is_card = start.is_card;
+  g_is_list = start.is_list;
   if (start.is_card) set_windows(start.card);
   g_length = p4_dsi_slide::way_length(g_panel, start.way);
   // The ring alone sends the same picture in whole bursts.
@@ -689,7 +719,9 @@ bool start(const Start& start, int kind, int32_t strip) {
   g_ticks = 0;
   if (g_work) {
     g_composed = Composed();
-    if (!p4_work_slide::begin(g_from, g_to, compose_work)) return false;
+    const bool begun = g_is_list ? p4_work_slide::begin(g_from, reinterpret_cast<const uint8_t*>(g_list_side.memory), g_list_side.compose, g_list_side.rows, g_list_side.goes_on)
+                                 : p4_work_slide::begin(g_from, g_to, compose_work);
+    if (!begun) return false;
   }
   if (row_by_row) {
     hook_ring(true);
@@ -1230,6 +1262,65 @@ bool begin(const Start& wanted) {
   return true;
 }
 
+// Its pieces are whole steps of the DMA, as many in a row as a page that goes up
+// or down has.
+int list_kind(bool lies) {
+  const int kind = lies ? lying_kind(PageWay::FromBelow) : g_upright_kind;
+  return kind < 0 || kKinds[kind].step != p4_dsi_slide::kStep ? -1 : kind;
+}
+bool lists_copied() { return g_work_ready; }
+bool lists_ready(bool lies) { return g_ready && (g_work_ready ? p4_work_slide::usable() : list_kind(lies) >= 0); }
+
+bool start_list() {
+  Start wanted;
+  wanted.from = wanted.to = g_list_screen;
+  wanted.way = PageWay::FromBelow;
+  wanted.lies = g_list_lies;
+  wanted.is_list = true;
+  return start(wanted, g_work_ready ? kWorkPages : list_kind(g_list_lies), 0);
+}
+
+bool begin_list(const uint16_t* screen, bool lies, const p4_dsi_slide::RowFrame& picture, const ListSide& side) {
+  if (!lists_ready(lies) || g_active || g_list_held || !screen || !picture.count) return false;
+  g_list_screen = screen;
+  g_list_lies = lies;
+  g_list_side = side;
+  if (g_work_ready) {
+    // Both work pages are copied whole at first, beside LVGL's bands of the
+    // list: they wait until those are there.
+    g_list_held = side.memory && side.compose && p4_work_slide::room();
+    return g_list_held;
+  }
+  copy_picture(g_list_pictures[0], picture);
+  g_list_wanted = 0;
+  g_list_new = true;
+  g_list_held = start_list();
+  return g_list_held;
+}
+
+bool copy_list() {
+  if (!g_list_held || !g_work_ready) return false;
+  if (!g_active) g_list_held = start_list();
+  return g_list_held;
+}
+bool list_held() { return g_list_held; }
+
+void show_list(const p4_dsi_slide::RowFrame& picture) {
+  // The interrupt never reads the other one: it takes the wanted one only.
+  const uint8_t next = g_list_wanted ^ 1U;
+  portENTER_CRITICAL(&g_lock);
+  g_list_new = false;
+  portEXIT_CRITICAL(&g_lock);
+  copy_picture(g_list_pictures[next], picture);
+  portENTER_CRITICAL(&g_lock);
+  g_list_wanted = next;
+  g_list_new = true;
+  portEXIT_CRITICAL(&g_lock);
+}
+
+bool list_taken() { return !g_list_new; }
+bool idle() { return !g_active && !g_list_held && !g_ending && !g_ring_on && !p4_work_slide::busy(); }
+
 bool still() { return g_active && g_opened && (g_both || (g_work && !g_is_card && !display_slide::only_pulled())); }
 
 bool begin_card(const Start& wanted) {
@@ -1239,6 +1330,8 @@ bool begin_card(const Start& wanted) {
 void service() {
   if (g_active) {
     take_copies();
+    // The panel stopped asking: a list has nobody else who looks.
+    if (g_is_list && since_us(g_last_us) > 200000U) give_back();
   } else if (!g_ending && !g_ring_on) {
     drop_copies();
     p4_work_slide::drop();
@@ -1294,6 +1387,7 @@ bool settled() {
 }
 
 void end() {
+  g_list_held = false;
   if (!g_active) return;
   g_active = false;
   if (g_work) p4_work_slide::end();

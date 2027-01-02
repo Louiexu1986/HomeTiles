@@ -776,7 +776,7 @@
       let spanH = Math.max(supportsHalfSize(tile.type) ? 0.5 : 1, half(tile.span_h));
       if (mediaTile) {
         spanW = Math.max(MEDIA_TILE_MIN_SPAN, spanW);
-        spanH = Math.max(MEDIA_TILE_MIN_SPAN, spanH);
+        spanH = Math.max(MEDIA_TILE_MIN_SPAN_H, spanH);
       }
       spanW = Math.min(spanW, GRID_COLS, mediaTile ? MEDIA_TILE_MAX_SPAN : GRID_COLS);
       spanH = Math.min(spanH, 2, mediaTile ? MEDIA_TILE_MAX_SPAN : 2);
@@ -1213,6 +1213,7 @@
       fd.append('weather_temperature_sensor', tile.weather_temperature_sensor || '');
       fd.append('weather_humidity_sensor', tile.weather_humidity_sensor || '');
       fd.append('weather_colored_icons', Number(tile.sensor_display_mode) === 1 ? '0' : '1');
+      fd.append('weather_forecast', Number(tile.sensor_decimals) === 1 ? 'hours' : 'days');
       if (tile.popup_open_mode !== undefined && tile.popup_open_mode !== null) {
         fd.append('popup_open_mode', tile.popup_open_mode);
       }
@@ -1233,7 +1234,7 @@
       // The bars below the header (2), also on the screensaver.
       fd.append('sensor_display_mode', Number(tile.sensor_display_mode) === 2 ? '2' : '0');
     } else if (safeType === 28) {
-      fd.append('flow_entities', tile.flow_entities || '');
+      fd.append('flow_entities', powerFlowRecordToSend(tile.flow_entities));
       const bits = Number(tile.key_code) || 0;
       for (const [name, bit] of POWER_FLOW_OPTIONS) fd.append(name, (bits & bit) ? '1' : '0');
     } else if (safeType === MEDIA_TILE_TYPE) {
@@ -1299,6 +1300,8 @@
       fd.append('camera_transparency', String(picture.transparency));
       fd.append('camera_head', picture.head);
       fd.append('camera_tap', picture.tap);
+      fd.append('camera_large', picture.large);
+      fd.append('camera_large_every', String(picture.largeEvery));
     } else if (safeType === 16) {
       fd.append('animation_file', tile.animation_file || tile.scene_alias || '');
       fd.append('animation_fps', tile.animation_fps || tile.image_slideshow_sec || '10');

@@ -338,6 +338,15 @@ export const DEVICE_PROFILES = Object.freeze([
     "hardwareCheck": "The board is ESP32-S3-Touch-LCD-4 revision 4.0 with the CH32V003 helper MCU. Earlier revisions and LCD-4B use different hardware."
   }),
   Object.freeze({
+    "key": "waveshare_s3_touch_lcd_5b",
+    "buildProfile": "waveshare_s3_touch_lcd_5b",
+    "label": "Waveshare ESP32-S3 Touch LCD 5B (experimental)",
+    "chipFamily": "ESP32-S3",
+    "flashSize": 16777216,
+    "status": "validation-pending",
+    "hardwareCheck": "The board is the Waveshare ESP32-S3-Touch-LCD-5B with a 5 inch 1024x600 RGB display and a GT911 touch controller (not the 800x480 ESP32-S3-Touch-LCD-5)."
+  }),
+  Object.freeze({
     "key": "waveshare_s3_touch_lcd_7",
     "buildProfile": "waveshare_s3_touch_lcd_7",
     "label": "Waveshare ESP32-S3 Touch LCD 7 (experimental)",
@@ -439,5 +448,19 @@ export const DEVICE_PROFILES = Object.freeze([
     "flashSize": 16777216,
     "status": "validation-pending",
     "hardwareCheck": "The board is a Smart Panlee ZX3D95CE01S 86-box wall panel, revision V12 (3.95-inch 480x480, WT32-S3-WROVER-N16R8, GC9503V panel, FT6336 touch). The UR and AR variants of the family use other pins and are not supported by this image."
+  }),
+  Object.freeze({
+    "key": "avatto_ha_xs01",
+    "buildProfile": "avatto_ha_xs01",
+    "label": "AVATTO HA-XS01 (ESP32-P4 v3.1 or newer)",
+    "chipFamily": "ESP32-P4",
+    "flashSize": 33554432,
+    "status": "validation-pending",
+    "hardwareCheck": "The device is an AVATTO HA-XS01 86-panel with an ESP32-P4 revision v3.1 or newer (v3.2 on the reviewed unit).",
+    "metadataDeviceKey": "avatto_ha_xs01",
+    "siliconVariant": "post_v3",
+    "minimumRevision": 301,
+    "maximumRevision": 399,
+    "acceptsLegacyDescriptor": false
   }),
 ]);

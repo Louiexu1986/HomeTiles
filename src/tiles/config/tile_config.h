@@ -61,6 +61,9 @@ static constexpr uint8_t GRID_SPACE_ROWS = grid_layout::kSpaceRows;
 // title band well under that limit (3 cells ~= 540 px on the 8" 7-col grid).
 static constexpr uint8_t MEDIA_TILE_MIN_SPAN = 2;
 static constexpr uint8_t MEDIA_TILE_MAX_SPAN = 3;
+// 1.5 rows show the song and the buttons beside the cover (cover_geometry.h);
+// anything lower becomes the usual two rows.
+static constexpr float MEDIA_TILE_MIN_SPAN_H = 1.5f;
 
 template <typename T>
 static inline void clamp_media_tile_span(TileType type, T& span_w, T& span_h) {
@@ -72,12 +75,12 @@ static inline void clamp_media_tile_span(TileType type, T& span_w, T& span_h) {
                             ? MEDIA_TILE_MIN_SPAN
                             : GRID_ROWS;
   if (span_w < min_w) span_w = min_w;
-  if (span_h < min_h) span_h = min_h;
+  if (span_h < min_h && span_h < MEDIA_TILE_MIN_SPAN_H) span_h = min_h;
   if (span_w > MEDIA_TILE_MAX_SPAN) span_w = MEDIA_TILE_MAX_SPAN;
   if (span_h > MEDIA_TILE_MAX_SPAN) span_h = MEDIA_TILE_MAX_SPAN;
 }
 
-// A media tile must not be clipped back below its 2x2 minimum at the right or
+// A media tile must not be clipped back below its minimum at the right or
 // bottom edge. Move its position inwards in that case; the layout of every other
 // tile type stays as it is.
 // The bounds are the profile's grid unless given (the shown grid of a head
@@ -400,13 +403,38 @@ static inline void applyWeatherSensorsRecord(Tile& tile, const String& record) {
 
 // Power flow node entities (Tile::flow_entities): at most this many lines,
 // each a Home Assistant id like a weather sensor or empty (a node without an
-// entity). Trailing empty lines are dropped, so "" means none at all.
+// entity). Trailing empty lines are dropped, so "" means none at all. From
+// line kFlowUseFirstLine on they are consumers (power_flow::kUseMax): a line
+// may name an icon of its own after a tab.
 static constexpr size_t kFlowEntityLinesMax = 12;
+static constexpr size_t kFlowUseFirstLine = 7;
+static constexpr size_t kFlowIconMax = 48;
 
 // The types that keep Tile::flow_entities. A Camera tile's record is its list
 // of entries (types/camera/camera_entries.h).
 static constexpr bool tileKeepsFlowEntities(int type) {
   return type == TILE_POWER_FLOW || type == TILE_VACUUM || type == TILE_CAMERA;
+}
+
+// A consumer's line: its entity and, after a tab, a plain icon name; "" when
+// the entity is none.
+static inline String normalizeFlowUse(const String& value) {
+  const char* text = value.c_str();
+  String entity;
+  while (*text && *text != '\t') entity += *text++;
+  entity = normalizeWeatherSensorEntity(entity);
+  if (!entity.length() || !*text) return entity;
+  String icon;
+  for (++text; *text && *text != '\r'; ++text) {
+    const char c = *text;
+    if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-') || icon.length() >= kFlowIconMax) return entity;
+    icon += c;
+  }
+  if (icon.length()) {
+    entity += '\t';
+    entity += icon;
+  }
+  return entity;
 }
 
 static inline void normalizeFlowEntities(Tile& tile) {
@@ -437,7 +465,7 @@ static inline void normalizeFlowEntities(Tile& tile) {
     }
     if (lines < kFlowEntityLinesMax) {
       if (lines) record += '\n';
-      const String entity = normalizeWeatherSensorEntity(line);
+      const String entity = lines < kFlowUseFirstLine ? normalizeWeatherSensorEntity(line) : normalizeFlowUse(line);
       record += entity;
       if (entity.length()) kept = record;
       ++lines;
@@ -448,8 +476,8 @@ static inline void normalizeFlowEntities(Tile& tile) {
   tile.flow_entities = kept;
 }
 
-// One line of the record ("" when absent).
-static inline String flowEntityAt(const String& record, size_t role) {
+// One line of the record ("" when absent), a consumer's with its icon.
+static inline String flowLineAt(const String& record, size_t role) {
   size_t line = 0;
   String entity;
   for (const char* c = record.c_str();; ++c) {
@@ -460,6 +488,20 @@ static inline String flowEntityAt(const String& record, size_t role) {
     if (line == role || !*c) return line == role ? entity : String();
     ++line;
   }
+}
+
+// The entity of a line and a consumer's own icon ("" for none).
+static inline String flowEntityAt(const String& record, size_t role) {
+  const String line = flowLineAt(record, role);
+  String entity;
+  for (const char* c = line.c_str(); *c && *c != '\t'; ++c) entity += *c;
+  return entity;
+}
+static inline String flowIconAt(const String& record, size_t role) {
+  const String line = flowLineAt(record, role);
+  const char* c = line.c_str();
+  while (*c && *c != '\t') ++c;
+  return *c ? String(c + 1) : String();
 }
 
 // Power flow options in key_code, which the type does not use otherwise
@@ -521,6 +563,12 @@ static inline bool shownTileLayout(const Tile& tile, float& col, float& row, flo
 // icons, 1 the white MDI outlines.
 static inline bool weatherColoredIcons(const Tile& tile) {
   return tile.type != TILE_WEATHER || tile.sensor_display_mode != 1;
+}
+
+// What the Weather tile's forecast shows: the next days (0xFF, every tile
+// saved before v0.9.14, and 0) or the next hours (1, #210).
+static inline bool weatherForecastHours(const Tile& tile) {
+  return tile.type == TILE_WEATHER && tile.sensor_decimals == 1;
 }
 
 // Climate tile content is packed into sensor_gauge_min. Climate tiles do not
@@ -1032,6 +1080,8 @@ public:
   bool folderExists(uint16_t folder_id) const;
   bool createFolder(uint16_t parent_id, const String& name, const String& icon, uint16_t& out_id);
   bool updateFolder(uint16_t folder_id, const String& name, const String& icon);
+  // A folder's tile moved to another page (Web Admin handleMoveTile).
+  bool setFolderParent(uint16_t folder_id, uint16_t parent_id);
   // An unnamed folder's name, "Folder 17" in the panel's language, as the
   // Web Admin's tab shows it.
   static String unnamedFolderName(uint16_t folder_id);

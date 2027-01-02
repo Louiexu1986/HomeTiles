@@ -145,7 +145,8 @@
       tile.sensor_decimals = Math.max(0, CAMERA_FITS.indexOf(camera.fit));
       tile.image_slideshow_sec = camera.live ? CAMERA_EVERY_LIVE : camera.every;
       tile.key_code = cameraTransparency(snapshot.camera_transparency);
-      tile.key_modifier = cameraOptionFlags({head: snapshot.camera_head, tap: snapshot.camera_tap, shows: snapshot.camera_shows});
+      tile.key_modifier = cameraOptionFlags(camera);
+      tile.sensor_gauge_min = camera.largeEvery;
       tile.camera_entries = snapshot.camera_entries || '';
     }
     for (const kind of ['lock', 'alarm', 'fan', 'vacuum']) {
@@ -212,6 +213,9 @@
     }
     if (Number(tile.type) === 12 && snapshot?.weather_colored_icons !== undefined) {
       tile.sensor_display_mode = ['0','false'].includes(String(snapshot.weather_colored_icons)) ? 1 : 0;
+    }
+    if (Number(tile.type) === 12 && snapshot?.weather_forecast !== undefined) {
+      tile.sensor_decimals = snapshot.weather_forecast === 'hours' ? 1 : 255;
     }
     tiles[index] = tile;
     tilesData[tab] = tiles;

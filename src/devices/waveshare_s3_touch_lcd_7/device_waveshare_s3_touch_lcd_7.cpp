@@ -1,8 +1,11 @@
 #include "src/devices/waveshare_s3_touch_lcd_7/device_waveshare_s3_touch_lcd_7.h"
 #include "src/devices/device_select.h"
+#include "src/devices/common/changed_copy.h"
 #include "src/devices/common/rgb_bounce_slide.h"
+#include "src/devices/common/rgb_full_frames.h"
 #include "src/devices/common/rgb_pause.h"
 #include "src/devices/common/rgb_readout.h"
+#include "src/devices/common/rgb_stream_start.h"
 #include "src/devices/common/touch_direct_log.h"
 #include "src/devices/common/turned_copy.h"
 
@@ -242,6 +245,7 @@ namespace DeviceWaveshareS3TouchLCD7 {
     // place their literals ("dangerous relocation: l32r").
     static void useSlides();
     static void offerSlides();
+    static uint8_t effectiveRotation();
 
     namespace {
     class WaveshareS3Lcd7AtomicDisplay final : public Arduino_RGB_Display {
@@ -388,7 +392,7 @@ namespace DeviceWaveshareS3TouchLCD7 {
         if (!panel_handle_ || !framebuffers_[0] || !framebuffers_[1]) {
           return false;
         }
-        if (storage_transition_) return false;
+        if (storage_transition_ || rgb_full_frames::active()) return false;
         if (atomic_pending_) return true;
         endSlide(true);
 
@@ -522,7 +526,8 @@ namespace DeviceWaveshareS3TouchLCD7 {
       // new one into the other framebuffer while the panel gets rows of both.
       // Before anything else takes the framebuffers the slide ends.
       bool slideReady() const {
-        return panel_handle_ && !atomic_pending_ && !storage_transition_ && !sliding_ && rgb_bounce_slide::ready();
+        return panel_handle_ && !atomic_pending_ && !storage_transition_ && !sliding_ && !rgb_full_frames::active() &&
+               rgb_bounce_slide::ready();
       }
 
       bool beginSlide(rgb_bounce_slide::Start start) {
@@ -562,12 +567,8 @@ namespace DeviceWaveshareS3TouchLCD7 {
             y1 > _fb_height || x1 <= x0 || y1 <= y0) {
           return;
         }
-        const size_t width = static_cast<size_t>(x1 - x0);
-        for (int32_t row = y0; row < y1; ++row) {
-          memcpy(_framebuffer + static_cast<size_t>(row) * _fb_width + x0, data,
-                 width * sizeof(uint16_t));
-          data += width;
-        }
+        changed_copy::rows(_framebuffer + static_cast<size_t>(y0) * _fb_width + x0,
+                           _fb_width, data, x1 - x0, y1 - y0);
         Cache_WriteBack_Addr(
             reinterpret_cast<uint32_t>(
                 _framebuffer + static_cast<size_t>(y0) * _fb_width),
@@ -620,7 +621,43 @@ namespace DeviceWaveshareS3TouchLCD7 {
           return true;
         };
         panel.stood = rgb_readout::stood;
+        // Behind bounce buffers the VSYNC interrupt stays on, as at boot.
+        panel.revive = [] {
+          if (display->storage_transition_) return false;
+          display->endSlide(true);
+          return rgb_stream::start_anew(display->panel_handle_) == ESP_OK;
+        };
         rgb_pause::offer(panel);
+        // The camera's full screen has both framebuffers (rgb_full_frames.h).
+        rgb_full_frames::Panel full;
+        full.handle = panel_handle_;
+        full.framebuffers[0] = framebuffers_[0];
+        full.framebuffers[1] = framebuffers_[1];
+        full.width = _fb_width;
+        full.height = _fb_height;
+        full.take = [] { return display->takeFramebuffers(); };
+        full.shown = [] { return display->active_index_; };
+        full.shows = [](uint8_t framebuffer) {
+          display->active_index_ = framebuffer;
+          display->canonical_fb0_valid_ = framebuffer == 0;
+          display->_framebuffer = display->framebuffers_[framebuffer];
+        };
+        full.still = [] { return !display->sliding_ && !display->atomic_pending_ && !display->storage_transition_; };
+        full.quarters = [] { return effectiveRotation(); };
+        rgb_full_frames::offer(full);
+      }
+
+      // No page moves and no frame waits out of sight.
+      bool takeFramebuffers() {
+        if (storage_transition_) return false;
+        endSlide(true);
+        if (atomic_pending_) {
+          // Armed, but nothing was drawn.
+          atomic_pending_ = false;
+          atomic_started_ms_ = 0;
+          _framebuffer = framebuffers_[active_index_];
+        }
+        return true;
       }
 
      public:

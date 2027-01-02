@@ -10,6 +10,9 @@
 
   function selectTile(index, tab) {
     ++tileSelectionSeq;
+    // Another tile starts at the top, its entity and title scroll with the rest.
+    const picked = tileSelectionByTab[tab];
+    const samePick = !!picked && ['tile', 'empty'].includes(picked.kind) && picked.index === index;
     clearPageFieldMark();
     if (currentTileTab &&
         typeof parkClimateMiniEditor === 'function') {
@@ -51,6 +54,8 @@
       const tileSpecific = settingsPanel.querySelector('.tile-specific-settings');
       if (tileSpecific) {
         tileSpecific.classList.remove('hidden');
+        const settingsBody = tileSpecific.querySelector('.tile-settings-body');
+        if (settingsBody && !samePick) settingsBody.scrollTop = 0;
       }
       setSettingsPane(tab, 'tile');
     }
@@ -198,6 +203,7 @@
       const graphHeightInput = document.getElementById(prefix + '_sensor_graph_height');
       const weatherSelect = document.getElementById(prefix + '_weather_entity');
       const weatherPopupModeSelect = document.getElementById(prefix + '_weather_popup_open_mode');
+      const weatherForecastSelect = document.getElementById(prefix + '_weather_forecast');
       const weatherColoredIconsCheck = document.getElementById(prefix + '_weather_colored_icons');
       const energySelect = document.getElementById(prefix + '_energy_entity');
       const energyUnitInput = document.getElementById(prefix + '_energy_unit');
@@ -354,6 +360,7 @@
       });
     }
     bindLive(weatherPopupModeSelect, 'change', 'weatherPopupMode', () => { updateDraft(tab); scheduleAutoSave(tab); });
+    bindLive(weatherForecastSelect, 'change', 'weatherForecast', () => { updateTilePreview(tab); updateDraft(tab); scheduleAutoSave(tab); });
     bindLive(weatherColoredIconsCheck, 'change', 'weatherColoredIcons', () => { updateDraft(tab); scheduleAutoSave(tab); });
     bindLive(energySelect, 'change', 'energyEntity', () => {
       maybeFillTitleFromEnergy(tab);
@@ -511,7 +518,8 @@
     // The picture options (types/camera/admin.js); the slider follows live.
     for (const [field, eventName] of [['camera_display', 'change'], ['camera_fit', 'change'],
                                       ['camera_every', 'change'], ['camera_transparency', 'input'],
-                                      ['camera_head', 'change'], ['camera_tap', 'change']]) {
+                                      ['camera_head', 'change'], ['camera_tap', 'change'],
+                                      ['camera_large', 'change'], ['camera_large_every', 'change']]) {
       bindLive(document.getElementById(prefix + '_' + field), eventName, field, () => {
         syncCameraFields(tab);
         updateTilePreview(tab);

@@ -158,7 +158,7 @@ struct Strings {
   const char* admin_settings_language;
   const char* admin_settings_screenshot;
   const char* screenshot_create_download;
-  const char* screenshot_saved_note;
+  const char* ha_setup_allowed;
   const char* ota_firmware_file;
   const char* ota_upload_install;
   const char* ota_update_note;
@@ -357,8 +357,9 @@ struct Strings {
   const char* screensaver_tile_shadow;
   const char* tile_fractional_type_hint;
   const char* screensaver_tile_border;
+  // The switch for every swipe in the Global tab (swipe_gestures.h).
+  const char* swipes_label;
   // The gesture menu in the Global tab (swipe_gestures.h).
-  const char* swipe_gestures_heading;
   // The theme field (ui_theme.h) and its choices; a tile's own Design field
   // offers the same three.
   const char* theme_label;
@@ -651,10 +652,6 @@ struct Strings {
   // the panel's language).
   const char* head_bar_home_title;
   const char* head_bar_home_auto_hint;
-  const char* edge_left;
-  const char* edge_right;
-  const char* edge_top;
-  const char* edge_bottom;
   const char* factory_pin_label;
   const char* factory_pin_note;
   const char* settings_home_full;
@@ -944,6 +941,8 @@ struct Strings {
   const char* camera_tap;
   const char* camera_tap_popup;
   const char* camera_tap_full;
+  // What both show: the camera's video or a picture at the tile's interval.
+  const char* camera_large;
   // The one tile color option (user 2026-10-11): the tile filled with its
   // icon's color.
   const char* tile_fill;
@@ -1142,8 +1141,9 @@ struct LocaleProfile {
 
   // Optional sensors shown instead of the weather entity's own current
   // temperature and humidity: temperature sensor, humidity sensor and the
-  // empty "use the weather entity's value" option.
-  const char* weather_sensor_labels[3];
+  // empty "use the weather entity's value" option. Then the tile's forecast:
+  // its name, and the choice between the next days and the next hours.
+  const char* weather_tile_labels[6];
 
   const char* tile_type_climate;
   const char* climate_entity;
@@ -1228,7 +1228,7 @@ struct LocaleProfile {
   // unavailable, unknown.
   const char* vacuum_states[8];
   // The Power flow tile (types/power_flow), PowerFlowLabel order.
-  const char* power_flow_labels[14];
+  const char* power_flow_labels[16];
 
   // Shared Web Admin entity picker (tiles/entity-picker.js). Order: choose,
   // search, no match ({query}), load failed, try again, clear, none available,
@@ -1315,9 +1315,12 @@ enum class PowerFlowLabel : uint8_t {
   GridExport,
   DischargePower,
   ChargePower,
+  // The devices behind the home.
+  Consumers,
+  AddConsumer,
   Count,
 };
-static_assert(static_cast<int>(PowerFlowLabel::Count) == 14, "LocaleProfile::power_flow_labels size");
+static_assert(static_cast<int>(PowerFlowLabel::Count) == 16, "LocaleProfile::power_flow_labels size");
 // Index into LocaleProfile::calendar_labels.
 enum class CalendarLabel : uint8_t {
   TypeCalendar,
@@ -1436,7 +1439,7 @@ const char* weather_today_button_label(const char* language_code);
 const char* weather_tomorrow_label(const char* language_code);
 // 0 temperature sensor, 1 humidity sensor, 2 the empty "use the weather
 // entity's value" option.
-const char* weather_sensor_label(const char* language_code, uint8_t index);
+const char* weather_tile_label(const char* language_code, uint8_t index);
 const char* power_flow_label(const char* language_code, PowerFlowLabel label);
 const char* vacuum_label(const char* language_code, VacuumLabel label);
 // A Home Assistant vacuum state ("cleaning", ...) as shown; an unknown one as

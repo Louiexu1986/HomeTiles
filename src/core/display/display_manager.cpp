@@ -1,7 +1,12 @@
 #include "src/core/hardware/touch_sample.h"
 #include "src/ui/shared/drag_frames.h"
 #include "src/ui/shared/area_join.h"
+#include "src/ui/shared/glide_stop.h"
+#include "src/ui/shared/list_glide.h"
 #include "src/devices/hidden_ui_frame.h"
+#if defined(CONFIG_IDF_TARGET_ESP32S3)
+#include "src/devices/common/rgb_band_copy.h"
+#endif
 #include "src/core/display/display_manager.h"
 #include "src/core/display/display_flush_gate.h"
 #include "src/core/display/frame_list.h"
@@ -211,6 +216,17 @@ static constexpr size_t kInternalDrawMinLines     = 16;          // below this S
 // 2026-12-23), but take 24 KB more. These take 8 KB more than the one band
 // did, and the firmware's fixed internal RAM shrank by 12 KB in the same step.
 static constexpr size_t kInternalDrawPairBytes    = 40 * 1024;
+#if defined(CONFIG_IDF_TARGET_ESP32S3)
+// The ESP32-S3 has 34 KB for its bands (480x480, b44), so two share what the
+// one had: from the frame's list more bands cost almost nothing. A board where
+// even this is too little keeps the one band.
+static constexpr size_t kInternalDrawPairMinLines = 10;
+static constexpr size_t kInternalDrawAloneBytes   = kInternalDrawMaxBytes;
+#else
+// A band of fewer rows would be turned by the CPU (p4_dsi_ui_ppa.cpp).
+static constexpr size_t kInternalDrawPairMinLines = kInternalDrawMinLines;
+static constexpr size_t kInternalDrawAloneBytes   = kInternalDrawPairBytes;
+#endif
 // Restore after OTA preparation: Wi-Fi, MQTT and the server already own
 // their runtime RAM. Reusing the large boot reserve would count it twice
 // and reject the SRAM band. The Tab5 log from 2026-07-06 showed slow PSRAM
@@ -349,12 +365,34 @@ bool DisplayManager::allocDrawBuffers(size_t requested_lines, lv_display_render_
   bool single = false;
   bool psram = false;
 
-  // 1) Preferred: one small band in fast internal SRAM.
+  // 1) Preferred: small bands in fast internal SRAM, two where the board copies
+  // one to the panel in the background: the frame list (frame_list.h) draws the
+  // next one meanwhile.
+  lv_color_t* list_band = nullptr;
   const size_t free_internal =
       heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA);
   const size_t budget =
       (free_internal > internal_reserve_bytes) ? (free_internal - internal_reserve_bytes) : 0;
-  const size_t max_bytes = display_flush_gate::armed() ? kInternalDrawPairBytes : kInternalDrawMaxBytes;
+  if (display_flush_gate::armed()) {
+    // The heap's own few bytes per block come out of the budget.
+    const size_t half = budget > 512 ? (budget - 512) / 2 : 0;
+    size_t lines = (half < kInternalDrawPairBytes ? half : kInternalDrawPairBytes) / line_bytes;
+    if (lines > requested_lines) lines = requested_lines;
+    if (lines >= kInternalDrawPairMinLines) {
+      const size_t bytes = draw_buffer_bytes(lines);
+      nb1 = (lv_color_t*)heap_caps_aligned_alloc(64, bytes, MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA);
+      list_band = nb1 ? (lv_color_t*)heap_caps_aligned_alloc(64, bytes, MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA) : nullptr;
+      if (list_band) {
+        use_lines = lines;
+        single = true;
+      } else if (nb1) {
+        heap_caps_free(nb1);
+        nb1 = nullptr;
+      }
+    }
+  }
+  // Otherwise one: a frame waits for each band's copy.
+  const size_t max_bytes = display_flush_gate::armed() ? kInternalDrawAloneBytes : kInternalDrawMaxBytes;
   size_t cap_bytes = budget < max_bytes ? budget : max_bytes;
   // Account for fragmentation: after longer uptime the largest contiguous
   // DMA block can be much smaller than total free memory (Tab5: 171 KB free,
@@ -365,7 +403,7 @@ bool DisplayManager::allocDrawBuffers(size_t requested_lines, lv_display_render_
   if (cap_bytes > largest_usable) cap_bytes = largest_usable;
   size_t sram_lines = cap_bytes / line_bytes;
   if (sram_lines > requested_lines) sram_lines = requested_lines;
-  if (sram_lines >= kInternalDrawMinLines) {
+  if (!nb1 && sram_lines >= kInternalDrawMinLines) {
     nb1 = (lv_color_t*)heap_caps_aligned_alloc(64, draw_buffer_bytes(sram_lines),
                                                MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA);
     if (nb1) {
@@ -412,16 +450,7 @@ bool DisplayManager::allocDrawBuffers(size_t requested_lines, lv_display_render_
   const size_t buf_bytes = draw_buffer_bytes(use_lines);
   lv_display_set_buffers(disp, nb1, nb2, buf_bytes, mode);
   lv_color_t* old_list_band = g_list_band;
-  g_list_band = nullptr;
-  if (single && display_flush_gate::armed()) {
-    // This board copies a band to the panel in the background: the frame list
-    // (frame_list.h) draws the next one meanwhile. Without the second band it
-    // waits for the copy.
-    const size_t free_now = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA);
-    if (free_now > internal_reserve_bytes + buf_bytes) {
-      g_list_band = (lv_color_t*)heap_caps_aligned_alloc(64, buf_bytes, MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA);
-    }
-  }
+  g_list_band = list_band;
   frame_list::set_bands(single ? nb1 : nullptr, g_list_band, buf_bytes);
   if (old_list_band) heap_caps_free(old_list_band);
 
@@ -713,6 +742,12 @@ void IRAM_ATTR DisplayManager::flush_cb(lv_display_t *lv_disp, const lv_area_t *
   // The previous band's background copy (display_flush_gate.h) completes
   // before anything else reaches the panel.
   display_flush_gate::settle();
+  // A list the panel moves has a memory of its own.
+  if (list_glide::flush(*area, px_map, is_last_flush)) {
+    commit_display_if_last(lv_disp);
+    lv_display_flush_ready(lv_disp);
+    return;
+  }
   static constexpr uint32_t kMinPixelsForDma = 2048;  // avoid DMA overhead on tiny dirty areas
   static constexpr uint32_t kReverseMinPixels = (SCREEN_WIDTH * SCREEN_HEIGHT) / 8;  // trigger only on large image updates
 #if defined(DEVICE_M5STACKS_TAB5)
@@ -991,6 +1026,7 @@ void IRAM_ATTR DisplayManager::touch_cb(lv_indev_t* indev_drv, lv_indev_data_t *
     }
     data->point.x = mapped_x;
     data->point.y = mapped_y;
+    if (data->state == LV_INDEV_STATE_PRESSED) glide_stop::touched(indev_drv);
     g_touch_held = true;
 
     // Reset the activity timer and wake the power manager.
@@ -1063,6 +1099,9 @@ bool DisplayManager::init() {
   lv_display_set_flush_cb(disp, flush_cb);
   // A board that copies bands in the background (display_flush_gate.h) gets
   // its gate in front of LVGL's draw unit; others keep synchronous flushes.
+#if defined(CONFIG_IDF_TARGET_ESP32S3)
+  rgb_band_copy::offer();  // no engine for it: the second core copies
+#endif
   display_flush_gate::install_dispatch();
   // One walk over the objects per frame instead of one per band.
   frame_list::attach(disp);
@@ -1114,6 +1153,8 @@ bool DisplayManager::init() {
   lv_indev_set_type(indev, LV_INDEV_TYPE_POINTER);
   lv_indev_set_read_cb(indev, touch_cb);
   lv_indev_set_display(indev, disp);
+  glide_stop::attach(indev);
+  list_glide::init(disp, indev);
   area_join::attach(disp);
   drag_frames::init(disp);
 #if defined(HOMETILES_POPUP_TIMING)

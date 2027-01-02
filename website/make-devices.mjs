@@ -77,6 +77,7 @@ const MAP = {
   guition_jc4880p443_portrait: ['Guition JC4880P443', OLD, 'Guition JC4880P443'],
   guition_jc4880p443_portrait_rev3: ['Guition JC4880P443', NEW, 'Guition JC4880P443 (P4 v3.x)'],
   waveshare_s3_touch_lcd_4: ['Waveshare ESP32-S3 Touch LCD 4 (Rev 4.0)', '', 'Waveshare LCD-4 Rev 4.0 (S3)'],
+  waveshare_s3_touch_lcd_5b: ['Waveshare ESP32-S3 Touch LCD 5B', '', 'Waveshare LCD-5B (S3)'],
   waveshare_s3_touch_lcd_7: ['Waveshare ESP32-S3 Touch LCD 7', '', 'Waveshare LCD-7 (S3)'],
   waveshare_s3_touch_lcd_7b: ['Waveshare ESP32-S3 Touch LCD 7B', '', 'Waveshare LCD-7B (S3)'],
   waveshare_s3_touch_lcd_4b: ['Waveshare ESP32-S3 Touch LCD 4B', '', 'Waveshare LCD-4B (S3)'],
@@ -88,6 +89,7 @@ const MAP = {
   elecrow_crowpanel_10_1_rev3: ['Elecrow CrowPanel Advanced 10.1', NEW, 'Elecrow CrowPanel Advanced 10.1 (P4 v3.x)'],
   btt_panda_touch: ['BIGTREETECH Panda Touch', '', 'BIGTREETECH Panda Touch'],
   panlee_zx3d95ce01s: ['Panlee ZX3D95CE01S', '', 'Panlee ZX3D95CE01S'],
+  avatto_ha_xs01: ['AVATTO HA-XS01', '', 'AVATTO HA-XS01'],
 };
 const used = new Set();
 const profiles = DEVICE_PROFILES.map((profile) => {

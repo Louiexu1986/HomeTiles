@@ -153,15 +153,15 @@ When you make the tile smaller, mini-tiles without room are hidden until it grow
 ## Global settings { #global-settings }
 
 ::: side
-admin-global | The Global tab | Global tab with tile borders, layout, theme and edge swipes
+admin-global | The Global tab | Global tab with tile borders, swipe gestures, layout and theme
 :::
 
 The **Global** tab applies to the whole panel:
 
 - **Tile borders:** a thin line around the tiles.
+- **Swipe gestures:** switched off, the panel only reacts to taps. The page's name then opens the overview of all pages, the clock the status card.
 - **Layout:** landscape, portrait or classic, see [Layouts](#layouts).
 - **Theme:** **Dark**, **Light** or **Automatic** (light by day, dark at night), also for the Web Admin.
-- **Edge swipes:** what a swipe from each edge does: **Settings**, **Home**, **Back**, the **Screensaver** or nothing. On a new panel the bottom edge goes Home. The top edge counts only in the classic layout; the head bar has [its own swipes](device-ui.md#gestures) there.
 ::: end
 
 ## Layouts { #layouts }
@@ -240,6 +240,8 @@ The password is never sent as plain text, and the panel stores only a key made f
 
 <a id="settings-tile-and-access"></a>
 
+**Allow setup from Home Assistant** below it lets [Claude or your automations](home-assistant.md#assistant) change pages and tiles. It is off from the start.
+
 ### PIN for Settings { #settings-access }
 
 Children should not change the settings? Click the **Settings** tile or field and switch on **PIN protection**. The panel then asks for 4 to 8 digits before it opens Settings.
@@ -280,7 +282,7 @@ With a microSD card (FAT32 or exFAT) in the panel, the file manager below upload
 
 <a id="screenshot-diagnostics"></a>
 
-- **Create & Download Screenshot:** a picture of the panel's screen. Needs a microSD card.
+- **Create & Download Screenshot:** a picture of what the panel shows right now.
 - **Download crash log:** why the panel restarted the last times.
 - **Core dump:** a memory snapshot of a crash, if there is one.
 - **Open SD diagnostics:** a short write and read test of the card.

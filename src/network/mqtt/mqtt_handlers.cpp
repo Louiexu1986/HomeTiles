@@ -23,6 +23,7 @@
 #include "src/tiles/runtime/tile_renderer.h"
 #include "src/core/config/config_manager.h"
 #include "src/network/bridge/time_zone_rule.h"
+#include "src/network/bridge/bridge_clock.h"
 #include "src/ui/ui_manager.h"
 #include "src/core/config/week_start.h"
 #include "src/core/display/display_manager.h"
@@ -40,6 +41,7 @@
 #include "src/video/local_camera/local_camera.h"
 #include "src/audio/speaker.h"
 #include "src/ui/status/panel_messages.h"
+#include "src/web/server/handlers/web_admin_remote.h"
 #include <esp_heap_caps.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/queue.h>
@@ -1655,12 +1657,14 @@ static void rebuildDynamicRoutes(std::vector<DynamicSensorRoute>& routes) {
       // Rules on another entity (tile_icon_colors.h).
       if (slot.rule_entity[0]) add_route(String(slot.rule_entity), -1, "state");
       // Weather temperature/humidity sensors, one entity per line (a
-      // Vacuum's chosen map comes as a picture, not as a state).
+      // Vacuum's chosen map comes as a picture, not as a state); a Power flow
+      // consumer's icon stands after a tab.
       // A Camera tile's record holds its entries, no states to follow.
       for (const char* extra = slot.type == TILE_VACUUM || slot.type == TILE_CAMERA ? "" : slot.extra_entities; *extra;) {
         const char* end = strchr(extra, '\n');
         const size_t length = end ? static_cast<size_t>(end - extra) : strlen(extra);
-        if (length) add_route(String(extra).substring(0, length), -1, "state");
+        const size_t entity_length = strcspn(extra, "\t\n");
+        if (length && entity_length) add_route(String(extra).substring(0, entity_length), -1, "state");
         if (!end) break;
         extra = end + 1;
       }
@@ -2189,6 +2193,8 @@ static void processMqttMessage(char* topic, uint8_t* payload, unsigned int lengt
   if (speaker::handleMqttMessage(topic, payload, length)) return;
   // The status card's message list (panel_messages.h).
   if (panel_messages::handleMqttMessage(topic, payload, length)) return;
+  // Home Assistant asks for pages and tiles or changes them.
+  if (web_admin_remote::handleMqttMessage(topic, payload, length)) return;
   if (editable_handle_ack(topic, reinterpret_cast<const char*>(payload), length)) return;
   const char* apply_topic = networkManager.getBridgeApplyTopic();
   if (apply_topic && strcmp(topic, apply_topic) == 0) {
@@ -2403,6 +2409,12 @@ static void processMqttMessage(char* topic, uint8_t* payload, unsigned int lengt
     return;
   }
 
+  const char* time_topic = networkManager.getTimeResponseTopic();
+  if (time_topic && strcmp(topic, time_topic) == 0) {
+    bridge_clock::take(reinterpret_cast<const char*>(payload), length);
+    return;
+  }
+
   const char* energy_topic = networkManager.getEnergyResponseTopic();
   if (energy_topic && strcmp(topic, energy_topic) == 0) {
     char* large_buf = mqttLargeBuffer();
@@ -2449,6 +2461,11 @@ void mqttSubscribeTopics() {
   // {base}/cmnd/messages: the status card's messages, on every profile.
   if (const char* messages_topic = panel_messages::commandTopic()) {
     if (networkManager.mqttEnqueueSubscribe(messages_topic)) ++queued;
+  }
+  // {base}/cmnd/dashboard: pages and tiles, on the direct link only.
+  if (networkManager.linkConfigured()) {
+    const char* dashboard_topic = web_admin_remote::commandTopic();
+    if (dashboard_topic && networkManager.mqttEnqueueSubscribe(dashboard_topic)) ++queued;
   }
   Serial.printf("[%s] %u fixed subscriptions queued\n", networkManager.bridgeLogName(), queued);
 
@@ -3476,14 +3493,19 @@ static void camera_other_view_field(char* out, size_t size, bool full) {
              static_cast<unsigned>(camera_geometry::kHeight));
     return;
   }
-#if defined(DEVICE_ESP32_S3_RGB_480)
-  uint16_t width = camera_geometry::kSoftFullWidth, height = camera_geometry::kSoftFullHeight, turn = 0;
-#else
   uint16_t width = 0, height = 0, turn = 0;
   if (!Device::displayFullFrameInfo(width, height, turn)) return;
-#endif
   snprintf(out, size, ",\"also\":[%u,%u,%u,\"%s\"]", static_cast<unsigned>(width), static_cast<unsigned>(height),
            static_cast<unsigned>(turn), camera_geometry::kFullFit);
+}
+
+// Only a picture every so many seconds, for a tile that wants no video in the
+// popup and the full screen (#215). Bridges before v0.9.14b15 leave it aside
+// and send the video.
+static void camera_still_field(char* out, size_t size) {
+  out[0] = '\0';
+  const uint8_t seconds = camera_popup_still_seconds();
+  if (seconds) snprintf(out, size, ",\"still\":%u", static_cast<unsigned>(seconds));
 }
 
 void mqttPublishCameraFullScreenOpen(const char* entity_id, uint8_t fps,
@@ -3503,19 +3525,21 @@ void mqttPublishCameraFullScreenOpen(const char* entity_id, uint8_t fps,
   camera_quality_field(quality, sizeof(quality));
   char also[48];
   camera_other_view_field(also, sizeof(also), true);
-  char payload[432];
+  char still[16];
+  camera_still_field(still, sizeof(still));
+  char payload[448];
   snprintf(payload, sizeof(payload),
            "{\"entity_id\":\"%s\",\"command\":\"open\","
            "\"width\":%u,\"height\":%u,\"fps\":%u,"
            "\"view\":\"full\",\"rotate\":%u,\"fit\":\"%s\","
-           "\"chunk\":%u,\"window\":%u%s%s%s,"
+           "\"chunk\":%u,\"window\":%u%s%s%s%s,"
            "\"transport\":\"tcp-ack-v1\",\"protocol_version\":1}",
            entity_id, static_cast<unsigned>(width),
            static_cast<unsigned>(height),
            static_cast<unsigned>(fps ? fps : camera_geometry::kFps),
            static_cast<unsigned>(turn_cw), camera_geometry::kFullFit,
            static_cast<unsigned>(transport.chunk_bytes),
-           static_cast<unsigned>(transport.window), quality, also, camera_audio_field());
+           static_cast<unsigned>(transport.window), quality, also, still, camera_audio_field());
   const bool queued =
       networkManager.mqttEnqueuePublishPriority(topic, payload, false);
   Serial.printf("[Camera] command open full screen %ux%u -> %s (%s)\n",
@@ -3551,18 +3575,20 @@ void mqttPublishCameraCommand(const char* entity_id, const char* command,
   }
 
   const char* action = (command && *command) ? command : "open";
-  char payload[456];
+  char payload[472];
   if (strcmp(action, "open") == 0) {
     const camera_transport::Request transport = camera_transport::request();
     char quality[24];
     camera_quality_field(quality, sizeof(quality));
     char also[48];
     camera_other_view_field(also, sizeof(also), false);
+    char still[16];
+    camera_still_field(still, sizeof(still));
     // "box": a still camera's frames take their own shape within it.
     snprintf(payload, sizeof(payload),
              "{\"entity_id\":\"%s\",\"command\":\"%s\","
              "\"width\":%u,\"height\":%u,\"box\":[%u,%u],\"fps\":%u,"
-             "\"chunk\":%u,\"window\":%u%s%s%s,"
+             "\"chunk\":%u,\"window\":%u%s%s%s%s,"
              "\"transport\":\"tcp-ack-v1\",\"protocol_version\":1}",
              entity_id, action,
              camera_geometry::kWidth,
@@ -3571,7 +3597,7 @@ void mqttPublishCameraCommand(const char* entity_id, const char* command,
              camera_geometry::kBoxHeight,
              fps ? fps : camera_geometry::kFps,
              static_cast<unsigned>(transport.chunk_bytes),
-             static_cast<unsigned>(transport.window), quality, also, camera_audio_field());
+             static_cast<unsigned>(transport.window), quality, also, still, camera_audio_field());
   } else {
     snprintf(payload, sizeof(payload),
              "{\"entity_id\":\"%s\",\"command\":\"%s\"}",

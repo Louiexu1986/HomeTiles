@@ -44,6 +44,9 @@ namespace DeviceImpl = DeviceElecrowCrowPanel10V10;
 #elif defined(DEVICE_PANLEE_ZX3D95CE01S)
 #include "src/devices/panlee_zx3d95ce01s/device_panlee_zx3d95ce01s.h"
 namespace DeviceImpl = DevicePanleeZX3D95CE01S;
+#elif defined(DEVICE_WAVESHARE_S3_TOUCH_LCD_5B)
+#include "src/devices/waveshare_s3_touch_lcd_5b/device_waveshare_s3_touch_lcd_5b.h"
+namespace DeviceImpl = DeviceWaveshareS3TouchLCD5B;
 #elif defined(DEVICE_WAVESHARE_S3_TOUCH_LCD_7)
 #include "src/devices/waveshare_s3_touch_lcd_7/device_waveshare_s3_touch_lcd_7.h"
 namespace DeviceImpl = DeviceWaveshareS3TouchLCD7;
@@ -83,6 +86,9 @@ namespace DeviceImpl = DeviceLayoutTest1024x600;
 #elif defined(DEVICE_LAYOUT_TEST_480X480)
 #include "src/devices/layout_test_480x480/device_layout_test_480x480.h"
 namespace DeviceImpl = DeviceLayoutTest480x480;
+#elif defined(DEVICE_AVATTO_HA_XS01)
+#include "src/devices/avatto_ha_xs01/device_avatto_ha_xs01.h"
+namespace DeviceImpl = DeviceAvattoHaXs01;
 #elif defined(DEVICE_WAVESHARE_4B)
 #include "src/devices/waveshare_4b/device_waveshare_4b.h"
 namespace DeviceImpl = DeviceWaveshare4B;

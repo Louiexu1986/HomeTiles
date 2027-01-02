@@ -45,9 +45,9 @@ for (const {name, code} of boards) {
 }
 assert.equal(ways.shared.length, 14, ways.shared.join(' '));
 assert.equal(ways.s3.length, 6, ways.s3.join(' '));
-assert.deepEqual(ways.bounce, ['btt_panda_touch', 'waveshare_s3_touch_lcd_7', 'waveshare_s3_touch_lcd_7b']);  // test-rgb-bounce-slide.mjs
+assert.deepEqual(ways.bounce, ['btt_panda_touch', 'waveshare_s3_touch_lcd_5b', 'waveshare_s3_touch_lcd_7', 'waveshare_s3_touch_lcd_7b']);  // test-rgb-bounce-slide.mjs
 assert.deepEqual(ways.single, ['guition_jc1060f570c']);  // ESP32-S31, one framebuffer: test-s31-picture.mjs
-assert.deepEqual(ways.own, ['m5stacks_tab5', 'waveshare_4b']);
+assert.deepEqual(ways.own, ['avatto_ha_xs01', 'm5stacks_tab5', 'waveshare_4b']);
 assert.deepEqual(ways.none.sort(), Object.keys(without).sort());
 
 // The UI asks the connection and nothing else.
@@ -76,10 +76,12 @@ for (const {name, code} of boards) assert.doesNotMatch(code, /DEVICE_PAGE_SLIDE/
 for (const file of ['p4_dsi_slide_engine.cpp', 'rgb_sliding_display.h']) {
   assert.match(read(`src/devices/common/${file}`), /display_slide::offer\(\[\]/, `${file} offers it, nothing more`);
 }
-assert.match(read('src/core/config/config_manager.h'), /bool page_slide = false;/);
+assert.match(read('src/core/config/config_manager.h'), /bool page_slide = true;/);
 const slideUi = read('src/ui/navigation/page_slide.cpp');
-assert.match(slideUi, /void prepare\(\) \{ display_slide::want\(configManager\.getConfig\(\)\.page_slide\); \}/);
-assert.match(slideUi, /void service\(\) \{[\s\S]*?if \(wanted_ms && millis\(\) - wanted_ms >= kSwitchArrivesMs\) prepare\(\);\n  display_slide::service\(\);/, 'switched on in Settings it works as soon as the switch stands');
+// Whatever the switch says: the lists scroll on the same engine.
+assert.match(slideUi, /void prepare\(\) \{ display_slide::want\(\); \}/);
+assert.match(slideUi, /void service\(\) \{[\s\S]*?\n  prepare\(\);\n  display_slide::service\(\);/, 'a driver that had no time at the start is asked again');
+assert.doesNotMatch(slideUi, /getConfig\(\)\.page_slide/);
 assert.match(read('src/core/display/display_manager.cpp'), /void DisplayManager::applyShownScreen\(\) \{\n  if \(!disp\) return;\n  page_slide::prepare\(\);/,
   'at the start before the light goes on');
 const offered = compileAndRun({
@@ -100,22 +102,21 @@ bool start() {
 int main() {
   using namespace display_slide;
   if (offered() || available()) return 1;
-  want(true);  // no driver has it
+  want();  // no driver has it
   offer(start);
   if (!offered() || available()) return 2;
-  for (int i = 0; i < 5; ++i) want(false);
-  if (g_starts || available() || ready(PageWay::FromLeft)) return 3;  // off: the panel is left alone
-  want(true);
+  if (g_starts || available() || ready(PageWay::FromLeft)) return 3;  // not asked yet: the panel is left alone
+  want();
   if (g_starts || !offered()) return 4;  // not at this moment
   g_busy = false;
   hide_trials([](bool on) { g_lights += on ? 1 : 100; });
-  for (int i = 0; i < 5; ++i) want(true);
+  for (int i = 0; i < 5; ++i) want();
   if (g_starts != 1 || g_lights != 101 || !available() || !offered() || !ready(PageWay::FromLeft)) return 5;
   // A panel that cannot: tried once, then the setting goes.
   use({});
   g_can = false;
   offer(start);
-  for (int i = 0; i < 5; ++i) want(true);
+  for (int i = 0; i < 5; ++i) want();
   if (g_starts != 2 || available() || offered()) return 6;
   std::puts("ok");
 }
@@ -161,6 +162,7 @@ namespace p4_dsi_camera_presenter { class Presenter { public:
 #include "src/devices/common/p4_dsi_page_slide.h"
 #include "src/devices/common/p4_dsi_slide_engine.h"
 #include "src/devices/common/p4_dsi_slide_rows.h"
+#include "src/devices/common/p4_list_ring.h"
 constexpr uint16_t kOldMark = 0xDEAD, kGround = 0x1111, kEdge = 0x2222;
 p4_dsi_page_slide::Start g_start;
 std::vector<uint16_t> shown, incoming, shown_synced, incoming_synced;
@@ -180,7 +182,10 @@ bool ready(PageWay, bool) { return true; }
 bool begin(const Start& start) { g_start = start; return true; }
 void open() {} void follow(int32_t, uint32_t, bool) {} void settle(bool, int32_t) {} bool settled() { return true; }
 void end() {} void service() {} bool still() { return false; } Report report() { return {}; }
+bool lists_ready(bool) { return true; }
 }
+// A list that scrolls has a test of its own (test-list-ring-lvgl.mjs).
+namespace p4_list_ring { bool begin(const Place&, const display_slide::ListWindow&) { return false; } void service() {} }
 int main() {
   long pictures = 0;
   constexpr int32_t kWidth = 80, kRows = 128, kStrip = 24;

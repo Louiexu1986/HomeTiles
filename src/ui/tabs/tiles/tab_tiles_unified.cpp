@@ -2,6 +2,7 @@
 #include "src/ui/navigation/view_navigation.h"
 #include "src/ui/navigation/page_slide.h"
 #include "src/ui/tabs/tiles/tab_tiles_unified.h"
+#include "src/ui/tabs/tiles/entity_index.h"
 #include "src/core/display/display_manager.h"
 #include "src/core/power/power_manager.h"
 #include "src/core/display/lvgl_tick_service.h"
@@ -24,6 +25,7 @@
 #include "src/types/binary_sensor/renderer.h"
 #include "src/types/sensor/renderer.h"
 #include "src/types/energy/energy_data.h"
+#include "src/types/weather/hourly.h"
 #include "src/types/power_flow/flow_updates.h"
 #include "src/types/power_flow/renderer.h"
 #include "src/types/media/artwork_payload.h"
@@ -158,7 +160,6 @@ static volatile bool g_folder_cache_invalidate_requested = false;
 static constexpr size_t kMaxFolderOnlyInvalidations = 8;
 static uint16_t g_folder_only_invalidations[kMaxFolderOnlyInvalidations] = {};
 static size_t g_folder_only_invalidation_count = 0;
-static TileWidgetCache* g_cache_build_saved_widgets = nullptr;
 static bool g_folder_switch_pending = false;
 static uint16_t g_pending_folder_id = kInvalidFolderId;
 // After the direct targets the plan takes the folders behind them while the
@@ -224,32 +225,6 @@ static bool ensure_folder_cache_storage() {
                 static_cast<unsigned>(g_folder_cache_slot_count),
                 static_cast<unsigned>(sizeof(FolderCacheEntry)),
                 g_folder_cache_in_psram ? "PSRAM" : "internal RAM");
-  return true;
-}
-
-static bool ensure_cache_build_snapshot() {
-  if (g_cache_build_saved_widgets) return true;
-
-  bool internal_fallback = false;
-  g_cache_build_saved_widgets = static_cast<TileWidgetCache*>(heap_caps_calloc(
-      1, sizeof(TileWidgetCache), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
-  if (!g_cache_build_saved_widgets) {
-    // PSRAM failure must not prevent the active home page from opening.
-    // Use the internal fallback only when external RAM is exhausted or
-    // unavailable.
-    g_cache_build_saved_widgets = static_cast<TileWidgetCache*>(heap_caps_calloc(
-        1, sizeof(TileWidgetCache), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
-    internal_fallback = g_cache_build_saved_widgets != nullptr;
-  }
-  if (!g_cache_build_saved_widgets) {
-    Serial.printf("[Tiles] ERROR: No memory for cache-build snapshot (%u bytes)\n",
-                  static_cast<unsigned>(sizeof(TileWidgetCache)));
-    return false;
-  }
-  if (internal_fallback) {
-    Serial.printf("[Tiles] WARN: Cache-build snapshot uses internal RAM (%u bytes)\n",
-                  static_cast<unsigned>(sizeof(TileWidgetCache)));
-  }
   return true;
 }
 
@@ -455,6 +430,10 @@ struct EntityCacheEntry {
 static constexpr size_t kEntityCacheSize = TILES_PER_GRID * 8;
 // PSRAM on every chip; allocated on first use.
 static EntityCacheEntry* g_entity_cache = nullptr;
+// One per entry, behind them (entity_index.h). Entries fill up from the start
+// and are never taken out, only written over once all are used.
+static uint32_t* g_entity_hashes = nullptr;
+static size_t g_entity_cache_used = 0;
 static bool g_entity_cache_init_attempted = false;
 static size_t g_entity_cache_cursor = 0;
 
@@ -463,7 +442,7 @@ static bool ensure_entity_cache_storage() {
   if (g_entity_cache_init_attempted) return false;
   g_entity_cache_init_attempted = true;
   void* memory = heap_caps_malloc(
-      sizeof(EntityCacheEntry) * kEntityCacheSize,
+      (sizeof(EntityCacheEntry) + sizeof(uint32_t)) * kEntityCacheSize,
       MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
   if (!memory) {
     Serial.printf(
@@ -476,10 +455,23 @@ static bool ensure_entity_cache_storage() {
   for (size_t i = 0; i < kEntityCacheSize; ++i) {
     new (&g_entity_cache[i]) EntityCacheEntry();
   }
+  g_entity_hashes = reinterpret_cast<uint32_t*>(g_entity_cache + kEntityCacheSize);
   Serial.printf("[Tiles/Mem] Entity cache=%u bytes in PSRAM\n",
                 static_cast<unsigned>(sizeof(EntityCacheEntry) *
                                       kEntityCacheSize));
   return true;
+}
+
+static EntityCacheEntry* find_cached_entity(const char* entity_id, uint32_t hash) {
+  const size_t at = entity_index::find(g_entity_hashes, g_entity_cache_used, hash, [entity_id](size_t i) {
+    return g_entity_cache[i].valid && g_entity_cache[i].entity_id.equalsIgnoreCase(entity_id);
+  });
+  return at < g_entity_cache_used ? &g_entity_cache[at] : nullptr;
+}
+
+static const EntityCacheEntry* find_cached_entity(const char* entity_id) {
+  if (!entity_id || entity_id[0] == '\0' || !ensure_entity_cache_storage()) return nullptr;
+  return find_cached_entity(entity_id, entity_index::hash(entity_id));
 }
 
 static uint32_t hash_entity_payload(const char* payload, size_t length) {
@@ -534,47 +526,37 @@ static bool cache_entity_payload_at(const char* entity_id, const char* payload, 
   if (!ensure_entity_cache_storage()) return true;
   if (updated_ms == 0) updated_ms = millis();
 
-  for (size_t i = 0; i < kEntityCacheSize; ++i) {
-    EntityCacheEntry& entry = g_entity_cache[i];
-    if (entry.valid && entry.entity_id.equalsIgnoreCase(entity_id)) {
-      if (keep_newer && entry.updated_ms != 0 && (int32_t)(entry.updated_ms - updated_ms) > 0) {
-        return false;
-      }
-      if (entry.payload.equals(payload)) {
-        entry.updated_ms = updated_ms;
-        return false;
-      }
-      // Apply cheap filters before the merge's String work: sensors are not
-      // JSON objects, and only media entries contain artwork.
-      if (payload[0] == '{' && strstr(payload, "\"entity_picture_data\"") == nullptr &&
-          entry.payload.indexOf("\"entity_picture_data\"") >= 0) {
-        String incoming = payload;
-        if (merge_cached_cover_fields(entry.payload, incoming)) {
-          entry.payload = incoming;
-          refresh_entity_payload_signature(entry);
-          entry.updated_ms = updated_ms;
-          return true;
-        }
-      }
-      entry.payload = payload;
-      refresh_entity_payload_signature(entry);
+  const uint32_t id_hash = entity_index::hash(entity_id);
+  if (EntityCacheEntry* const found = find_cached_entity(entity_id, id_hash)) {
+    EntityCacheEntry& entry = *found;
+    if (keep_newer && entry.updated_ms != 0 && (int32_t)(entry.updated_ms - updated_ms) > 0) {
+      return false;
+    }
+    if (entry.payload.equals(payload)) {
       entry.updated_ms = updated_ms;
-      return true;
+      return false;
     }
+    // Apply cheap filters before the merge's String work: sensors are not
+    // JSON objects, and only media entries contain artwork.
+    if (payload[0] == '{' && strstr(payload, "\"entity_picture_data\"") == nullptr &&
+        entry.payload.indexOf("\"entity_picture_data\"") >= 0) {
+      String incoming = payload;
+      if (merge_cached_cover_fields(entry.payload, incoming)) {
+        entry.payload = incoming;
+        refresh_entity_payload_signature(entry);
+        entry.updated_ms = updated_ms;
+        return true;
+      }
+    }
+    entry.payload = payload;
+    refresh_entity_payload_signature(entry);
+    entry.updated_ms = updated_ms;
+    return true;
   }
 
-  for (size_t i = 0; i < kEntityCacheSize; ++i) {
-    if (!g_entity_cache[i].valid) {
-      g_entity_cache[i].entity_id = entity_id;
-      g_entity_cache[i].payload = payload;
-      refresh_entity_payload_signature(g_entity_cache[i]);
-      g_entity_cache[i].updated_ms = updated_ms;
-      g_entity_cache[i].valid = true;
-      return true;
-    }
-  }
-
-  size_t idx = g_entity_cache_cursor++ % kEntityCacheSize;
+  const size_t idx = g_entity_cache_used < kEntityCacheSize ? g_entity_cache_used++
+                                                            : g_entity_cache_cursor++ % kEntityCacheSize;
+  g_entity_hashes[idx] = id_hash;
   g_entity_cache[idx].entity_id = entity_id;
   g_entity_cache[idx].payload = payload;
   refresh_entity_payload_signature(g_entity_cache[idx]);
@@ -605,16 +587,10 @@ static void cache_entity_payload_from_bridge(const char* entity_id, const char* 
 }
 
 static bool get_cached_entity_payload(const char* entity_id, String& out) {
-  if (!entity_id || entity_id[0] == '\0') return false;
-  if (!ensure_entity_cache_storage()) return false;
-  for (size_t i = 0; i < kEntityCacheSize; ++i) {
-    const EntityCacheEntry& entry = g_entity_cache[i];
-    if (entry.valid && entry.entity_id.equalsIgnoreCase(entity_id)) {
-      out = entry.payload;
-      return true;
-    }
-  }
-  return false;
+  const EntityCacheEntry* const entry = find_cached_entity(entity_id);
+  if (!entry) return false;
+  out = entry->payload;
+  return true;
 }
 
 bool tiles_get_cached_entity_payload(const char* entity_id, String& out) {
@@ -624,17 +600,11 @@ bool tiles_get_cached_entity_payload(const char* entity_id, String& out) {
 bool tiles_get_cached_entity_payload_signature(const char* entity_id,
                                                uint32_t& hash_out,
                                                size_t& length_out) {
-  if (!entity_id || entity_id[0] == '\0') return false;
-  if (!ensure_entity_cache_storage()) return false;
-  for (size_t i = 0; i < kEntityCacheSize; ++i) {
-    const EntityCacheEntry& entry = g_entity_cache[i];
-    if (!entry.valid || !entry.entity_id.equalsIgnoreCase(entity_id)) continue;
-
-    hash_out = entry.payload_hash;
-    length_out = entry.payload.length();
-    return true;
-  }
-  return false;
+  const EntityCacheEntry* const entry = find_cached_entity(entity_id);
+  if (!entry) return false;
+  hash_out = entry->payload_hash;
+  length_out = entry->payload.length();
+  return true;
 }
 
 void tiles_cache_entity_payload(const char* entity_id, const char* payload) {
@@ -1253,7 +1223,6 @@ static bool rebuild_folder_cache_index() {
 
 static void snapshot_active_cache() {
   if (!g_active_cache) return;
-  tile_renderer_snapshot_tab0(&g_active_cache->widgets);
   memcpy(g_active_cache->tile_objs, g_tiles_objs[static_cast<uint8_t>(GridType::TAB0)], sizeof(g_active_cache->tile_objs));
   g_active_cache->widgets_valid = true;
   g_active_cache->grid = g_tiles_grids[static_cast<uint8_t>(GridType::TAB0)];
@@ -1269,9 +1238,13 @@ static void restore_active_cache(FolderCacheEntry& entry) {
   g_tiles_grids[idx] = entry.grid;
   g_tiles_loaded[idx] = entry.loaded && (entry.grid != nullptr);
   memcpy(g_tiles_objs[idx], entry.tile_objs, sizeof(entry.tile_objs));
-  if (entry.widgets_valid) {
-    tile_renderer_restore_tab0(&entry.widgets);
-  }
+  tile_renderer_use_tables(&entry.widgets);
+}
+
+// No page is shown: its tables may go.
+static void leave_active_cache() {
+  g_active_cache = nullptr;
+  tile_renderer_use_tables(nullptr);
 }
 
 // A hidden page is built in steps: the loop, and with it touch and drawing,
@@ -1293,9 +1266,9 @@ static constexpr uint32_t kPageBuildStepUs = 8000;
 static constexpr uint32_t kPageBuildStepUs = 12000;
 #endif
 
-// Updates waiting for the shown page go to its widgets before the TAB0 tables
-// hold a hidden page's: they are keyed by the tile's place only, and restoring
-// the tables starts a new layout generation, which drops what is left.
+// Updates waiting for the shown page go to its widgets before the renderer uses
+// a hidden page's tables: they are keyed by the tile's place only, and every
+// change of the tables starts a new layout generation, which drops what is left.
 static void process_waiting_tile_updates() {
   process_sensor_update_queue();
   process_switch_update_queue();
@@ -1312,7 +1285,6 @@ static bool advance_page_build(FolderCacheEntry& entry, GridType grid_type, uint
   const uint8_t idx = static_cast<uint8_t>(grid_type);
   if (!g_tiles_roots[idx]) return true;
   const uint32_t t_start = micros();
-  if (!ensure_cache_build_snapshot()) return true;
   PageBuild& build = g_page_build;
   const bool go_on = build.folder_id == entry.folder_id && entry.grid && entry.grid_loaded && !entry.loaded &&
                      !entry.dirty;
@@ -1343,21 +1315,20 @@ static bool advance_page_build(FolderCacheEntry& entry, GridType grid_type, uint
   }
   const TileGridConfig& config = entry.grid_config;
 
-  tile_renderer_snapshot_tab0(g_cache_build_saved_widgets);
-  // The hidden folder's widgets sit in the TAB0 arrays now, so its state
+  TileWidgetCache* const shown_tables = tile_renderer_use_tables(&entry.widgets);
+  // The renderer has the hidden folder's widgets now, so its state
   // updates must resolve their tiles from this grid. Before, a preloaded
   // folder took the icon colors of the visible folder's tile at the same
   // index, and Binary sensors kept that color after the switch because the
   // unchanged payload is skipped there.
   if (go_on) {
-    tile_renderer_restore_tab0(&entry.widgets);
     tile_renderer_set_build_grid(&config);
     took(6);
   } else {
     took(6);
     entry.grid = create_tiles_grid(g_tiles_roots[idx]);
     if (!entry.grid) {
-      tile_renderer_restore_tab0(g_cache_build_saved_widgets);
+      tile_renderer_use_tables(shown_tables);
       return true;
     }
     lv_obj_add_flag(entry.grid, LV_OBJ_FLAG_HIDDEN);
@@ -1405,8 +1376,7 @@ static bool advance_page_build(FolderCacheEntry& entry, GridType grid_type, uint
     lv_obj_update_layout(entry.grid);
     took(5);
   }
-  tile_renderer_snapshot_tab0(&entry.widgets);
-  tile_renderer_restore_tab0(g_cache_build_saved_widgets);
+  tile_renderer_use_tables(shown_tables);
   took(6);
   ++build.steps;
   build.longest_us = std::max<uint32_t>(build.longest_us, micros() - t_start);
@@ -1830,6 +1800,14 @@ static inline void enqueue_cached_tile_state(GridType grid_type, const Tile& til
   if (tile.sensor_entity.length() == 0) return;
   if (tileTypeIsEditableValue(tile.type)) { refresh_editable_tile(grid_type, index); return; }
 
+  // A page comes back mostly as it was left: what a tile shows already is not
+  // copied, formatted and measured again.
+  // An open Light popup takes its state with the tile's: it gets every one.
+  const EntityCacheEntry* const kept = find_cached_entity(tile.sensor_entity.c_str());
+  if (kept && (tile.type != TILE_SWITCH || viewNavigationVisiblePopupTile() == 0)) {
+    if (tile_renderer_shows_payload(grid_type, index, tile, kept->payload.c_str(), kept->payload_hash)) return;
+  }
+
   String payload;
   if (!get_cached_or_initial_payload(tile, payload)) return;
 
@@ -2247,7 +2225,6 @@ void tiles_reload_layout(GridType grid_type) {
     g_active_cache->loaded = g_tiles_loaded[idx];
     g_active_cache->grid_config = tileConfig.getActiveGrid();
     g_active_cache->grid_loaded = true;
-    tile_renderer_snapshot_tab0(&g_active_cache->widgets);
     memcpy(g_active_cache->tile_objs, g_tiles_objs[idx], sizeof(g_active_cache->tile_objs));
     g_active_cache->widgets_valid = true;
     g_active_cache->dirty = false;
@@ -2276,7 +2253,7 @@ void tiles_release_layout(GridType grid_type) {
     reset_cover_widgets(grid_type);
     reset_binary_sensor_widgets(grid_type);
     clear_cache_entry(*g_active_cache);
-    g_active_cache = nullptr;
+    leave_active_cache();
     g_tiles_grids[idx] = nullptr;
     g_tiles_loaded[idx] = false;
     return;
@@ -2305,7 +2282,7 @@ void tiles_release_all() {
   for (size_t i = 0; i < g_folder_cache_slot_count; ++i) {
     reset_cache_entry(g_folder_cache[i]);
   }
-  g_active_cache = nullptr;
+  leave_active_cache();
   g_tiles_grids[0] = nullptr;
   g_tiles_loaded[0] = false;
   tiles_release_layout(GridType::TAB0);
@@ -2605,7 +2582,6 @@ static bool update_active_layout() {
   }
   g_active_cache->grid_config = next;
   memcpy(g_active_cache->tile_objs, g_tiles_objs[idx], sizeof(g_active_cache->tile_objs));
-  tile_renderer_snapshot_tab0(&g_active_cache->widgets);
   g_active_cache->last_used_ms = millis();
   Serial.printf("[%s] Layout updated: %u moved, %u rebuilt%s in %lu ms\n", getGridName(GridType::TAB0),
                 moved, rebuilt, rebuilt_slots, static_cast<unsigned long>(millis() - started_ms));
@@ -3353,6 +3329,27 @@ void tiles_update_sensor_by_entity(GridType grid_type, const char* entity_id, co
   }
   if (icon_source_indices != 0 && grid_type == GridType::TAB0) {
     g_icon_source_pending.fetch_or(icon_source_indices);
+  }
+}
+
+// The Weather tiles draw the next hours (and today, and day or night) from the
+// payload they have: with each new hour they are filled again from the cache.
+// Nothing is drawn where nothing changed (update_weather_tile_state).
+void process_weather_hour() {
+  static uint32_t checked_ms = 0;
+  static int shown_hour = -1;
+  if (millis() - checked_ms < 1000) return;
+  checked_ms = millis();
+  char today[11];
+  int hour = 0;
+  if (powerManager.isInSleep() || !weather_hours::now(today, hour) || hour == shown_hour) return;
+  shown_hour = hour;
+  for (GridType grid_type : {GridType::TAB0, GridType::TAB1, GridType::TAB2}) {
+    if (!tiles_is_loaded(grid_type)) continue;
+    const TileGridConfig& config = getGridConfig(grid_type);
+    for (uint8_t i = 0; i < TILES_PER_GRID; ++i) {
+      if (config.tiles[i].type == TILE_WEATHER) enqueue_cached_tile_state(grid_type, config.tiles[i], i, false);
+    }
   }
 }
 

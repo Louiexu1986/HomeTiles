@@ -17,8 +17,8 @@ const read = (name) => {
 };
 const owners = {
   'web_admin_handlers.cpp': ['SaveMQTT', 'SaveBridge', 'BridgeRefresh', 'Status', 'Language',
-    'Restart', 'LinkSetup', 'LinkInfo', 'SaveTileBorders', 'SaveHeadGear', 'SaveHeadSwitch', 'SaveHomeHead', 'SaveTheme', 'Gestures'],
-  'web_admin_tiles.cpp': ['GetTiles', 'SaveTiles', 'ReorderTiles', 'GetSensorValues',
+    'Restart', 'LinkSetup', 'LinkInfo', 'SaveTileBorders', 'SaveHeadGear', 'SaveHeadSwitch', 'SaveHomeHead', 'SaveTheme', 'SaveHaSetup'],
+  'web_admin_tiles.cpp': ['GetTiles', 'SaveTiles', 'SaveTilesTogether', 'ReorderTiles', 'MoveTile', 'GetSensorValues',
     'GetEntityOptions', 'GetMdiIcons', 'StartEntitySearch', 'GetEntitySearch', 'GetCameraSources', 'SaveRadarSource', 'GetFolders', 'GetFolderTab', 'SaveFolderAccess', 'DeleteFolder',
     'GetLayouts', 'SaveLayouts', 'SwitchLayout', 'SavePages'],
   'web_admin_screensaver.cpp': ['GetScreensaver', 'SaveScreensaver', 'GetScreensaverWallpaper'],
@@ -28,8 +28,7 @@ const owners = {
   'web_admin_ota.cpp': ['PrepareOtaUpload', 'OtaUpdate', 'OtaRawUpdate', 'OtaUploadDone',
     'StartOtaInstall', 'GetOtaStatus', 'GithubUpdateCheck', 'GithubUpdateInstall',
     'GetGithubUpdateStatus'],
-  'web_admin_diagnostics.cpp': ['CreateScreenshot', 'DownloadScreenshot',
-    'CoreDumpDownload', 'CoreDumpErase', 'CrashLogDownload', 'SdDiagnosticsDownload'],
+  'web_admin_diagnostics.cpp': ['CreateScreenshot', 'CoreDumpDownload', 'CoreDumpErase', 'CrashLogDownload', 'SdDiagnosticsDownload'],
   'web_admin.cpp': ['Root'],
   'web_admin_hardware_io.cpp': ['GetHardwareIo', 'SaveHardwareIo'],
   'web_admin_local_camera.cpp': ['LocalCamera'],

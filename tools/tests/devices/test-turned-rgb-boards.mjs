@@ -27,6 +27,7 @@ const out = compileAndRun({
 #include <cstdlib>
 #include <cstring>
 #include <vector>
+#include "src/devices/common/changed_copy.h"
 #include "src/devices/common/turned_copy.h"
 constexpr int kW = 96, kH = 40;
 uint16_t cpu[kW * kH], memory[kW * kH];
@@ -72,7 +73,7 @@ ${take(code, '      void writeTurned(int32_t x0', '\n      }\n').replace('reinte
 bool g_display_ready = true, g_upright = false;
 uint8_t g_rotation = 0;
 void pushRotatedPortrait(int32_t, int32_t, int32_t, int32_t, const uint16_t*, uint8_t) {}
-${take(code, '    static uint8_t effectiveRotation()', '\n    }\n')}
+${take(code, '    static uint8_t effectiveRotation()\n    {', '\n    }\n')}
 ${take(code, '    static void pushRotatedLandscape180(', '\n    }\n')}
 ${take(code, '    void displayPushPixels(', '\n    }\n')}
 }`).join('\n')}

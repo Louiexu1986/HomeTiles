@@ -608,6 +608,28 @@
       }
     },
     {
+      "buildProfile": "waveshare_s3_touch_lcd_5b",
+      "key": "waveshare_s3_touch_lcd_5b",
+      "metadataDeviceKey": "waveshare_s3_touch_lcd_5b",
+      "define": "DEVICE_WAVESHARE_S3_TOUCH_LCD_5B",
+      "chipFamily": "ESP32-S3",
+      "flashSize": 16777216,
+      "siliconVariant": "default",
+      "minimumRevision": 0,
+      "maximumRevision": 65535,
+      "rxVariant": "native-s3",
+      "elfFlags": "",
+      "publish": true,
+      "ciOrder": 36,
+      "ciLabel": "Waveshare ESP32-S3 Touch LCD 5B",
+      "legacySlug": "waveshare-s3-touch-lcd-5b",
+      "installer": {
+        "label": "Waveshare ESP32-S3 Touch LCD 5B (experimental)",
+        "status": "validation-pending",
+        "hardwareCheck": "The board is the Waveshare ESP32-S3-Touch-LCD-5B with a 5 inch 1024x600 RGB display and a GT911 touch controller (not the 800x480 ESP32-S3-Touch-LCD-5)."
+      }
+    },
+    {
       "buildProfile": "waveshare_s3_touch_lcd_7",
       "key": "waveshare_s3_touch_lcd_7",
       "metadataDeviceKey": "waveshare_s3_touch_lcd_7",
@@ -858,6 +880,30 @@
       "rxVariant": "repo-a8204",
       "elfFlags": "",
       "publish": false
+    },
+    {
+      "buildProfile": "avatto_ha_xs01",
+      "key": "avatto_ha_xs01",
+      "metadataDeviceKey": "avatto_ha_xs01",
+      "define": "DEVICE_AVATTO_HA_XS01",
+      "chipFamily": "ESP32-P4",
+      "flashSize": 33554432,
+      "siliconVariant": "post_v3",
+      "minimumRevision": 301,
+      "maximumRevision": 399,
+      "rxVariant": "repo-a8204",
+      "elfFlags": "",
+      "publish": true,
+      "ciOrder": 37,
+      "ciLabel": "AVATTO HA-XS01 (ESP32-P4 v3.1 or newer)",
+      "legacySlug": "avatto-ha-xs01",
+      "installer": {
+        "label": "AVATTO HA-XS01 (ESP32-P4 v3.1 or newer)",
+        "status": "validation-pending",
+        "hardwareCheck": "The device is an AVATTO HA-XS01 86-panel with an ESP32-P4 revision v3.1 or newer (v3.2 on the reviewed unit).",
+        "acceptsLegacyDescriptor": false,
+        "explicitMetadataKey": true
+      }
     }
   ]
 }

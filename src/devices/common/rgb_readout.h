@@ -5,6 +5,7 @@
 #include <esp_timer.h>
 
 #include <cstdint>
+#include <initializer_list>
 
 #include "src/core/display/frame_pace.h"
 #include "src/devices/common/interrupt_time.h"
@@ -56,7 +57,61 @@ inline uint32_t wait_us(uint32_t phase_us, uint32_t period_us, Lines lines, uint
   return leaves_us - in_frame_us;
 }
 
+// Microseconds until rows first..last can be written from the top in copy_us:
+// behind the read-out all the way down and out of its way before it comes back.
+// For a block too high for wait_us(), a camera's picture; the CPU writes a row
+// about as fast as the panel reads one. `together` rows leave the CPU's cache at
+// some moment between the first one's writing and the last one's.
+inline uint32_t wait_behind_us(uint32_t phase_us, uint32_t period_us, Lines lines, uint32_t first_row, uint32_t last_row,
+                               uint32_t copy_us, uint32_t together) {
+  if (period_us == 0 || lines.all == 0 || last_row < first_row) return 0;
+  const uint32_t rows = last_row - first_row + 1;
+  if (together < 1) together = 1;
+  if (together > rows) together = rows;
+  const auto at = [&](uint32_t line) { return static_cast<int32_t>(static_cast<uint64_t>(line) * period_us / lines.all); };
+  const uint32_t reach = lines.chunk > 1 ? lines.chunk - 1 : 0;
+  // A row's first and last moment under the read-out, whatever its place in a chunk.
+  const auto enters = [&](uint32_t row) {
+    return lines.chunk > 1 && row < 2 * lines.chunk ? 0 : at(lines.blank + row - reach);
+  };
+  const auto leaves = [&](uint32_t row) { return at(lines.blank + row + reach + 1); };
+  const int32_t copy = static_cast<int32_t>(copy_us), period = static_cast<int32_t>(period_us);
+  const int32_t margin = static_cast<int32_t>(kMarginUs);
+  const int32_t piece = static_cast<int32_t>(static_cast<uint64_t>(copy_us) * together / rows);
+  const int32_t behind_top = leaves(first_row + together - 1), behind_end = leaves(last_row) - copy + piece;
+  const int32_t before_top = enters(first_row) - piece, before_end = enters(last_row - together + 1) - copy;
+  const int32_t soonest = (behind_top > behind_end ? behind_top : behind_end) + margin;
+  const int32_t latest = period + (before_top < before_end ? before_top : before_end) - margin;
+  // Behind this frame's pass, or still behind the one before.
+  const int32_t phase = static_cast<int32_t>(phase_us % period_us);
+  for (const int32_t since : {phase, phase + period}) {
+    if (since >= soonest && since <= latest) return 0;
+  }
+  return static_cast<uint32_t>(phase < soonest ? soonest - phase : soonest + period - phase);
+}
+
+// How long until the rows down to `last_row` are through for the last time.
+// The panel was told to go over to another framebuffer: `passes` of the one
+// before are still to end, the running one included (0: none). For whoever
+// writes into it from the top, slower than the panel reads.
+inline uint32_t last_pass_us(int32_t passes, uint32_t phase_us, uint32_t period_us, Lines lines, uint32_t last_row) {
+  if (passes <= 0 || period_us == 0 || lines.all == 0) return 0;
+  if (lines.chunk > 1) last_row += lines.chunk - 1 - last_row % lines.chunk;
+  uint32_t past_us = static_cast<uint32_t>(static_cast<uint64_t>(lines.blank + last_row + 1) * period_us / lines.all) + kMarginUs;
+  if (past_us > period_us) past_us = period_us;
+  past_us += static_cast<uint32_t>(passes - 1) * period_us;
+  return phase_us < past_us ? past_us - phase_us : 0;
+}
+
+// Right behind the switch to another framebuffer: how many times the one before
+// still ends. The DMA has a frame's last piece, and with it the way to the next
+// one, some rows ahead: so late the one before is sent once more.
+constexpr uint32_t kFetchedUs = 1000;
+inline uint32_t passes_to_go(uint32_t phase_us, uint32_t period_us) { return phase_us + kFetchedUs > period_us ? 2 : 1; }
+
 inline volatile uint32_t g_frame_end_us = 0;
+// Every frame's end is one more.
+inline volatile uint32_t g_frames_ended = 0;
 inline uint32_t g_period_us = 0;
 inline Lines g_lines;
 // Measured: rises at once, falls slowly.
@@ -75,7 +130,10 @@ inline void setPanel(Lines lines, uint32_t period_us) {
 }
 
 // From the interrupt at the end of a frame's transfer.
-inline void IRAM_ATTR noteFrameEnd(uint32_t now_us) { g_frame_end_us = now_us; }
+inline void IRAM_ATTR noteFrameEnd(uint32_t now_us) {
+  g_frame_end_us = now_us;
+  g_frames_ended = g_frames_ended + 1;
+}
 
 // The pixel clock stood still for so long (rgb_pause.h).
 inline void stood(uint32_t us) {

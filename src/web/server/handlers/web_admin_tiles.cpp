@@ -19,8 +19,10 @@
 #include "src/tiles/runtime/tile_renderer.h"
 #include "src/ui/screensaver/image_screensaver.h"
 #include "src/web/server/web_admin_utils.h"
+#include "src/web/server/handlers/web_admin_remote.h"
 #include "src/web/server/handlers/web_admin_tile_helpers.h"
 #include "src/web/server/handlers/preview_payload.h"
+#include "src/types/weather/hourly.h"
 #include "src/types/types_registry.h"
 #include "src/types/navigate/web_handler.h"
 #include "src/types/scene/web_handler.h"
@@ -112,6 +114,15 @@ struct TileRect {
 // they are.
 static float g_place_cols = GRID_COLS;
 static float g_place_rows = GRID_ROWS;
+
+// The page several tiles go into before it is saved once
+// (handleSaveTilesTogether); null while a tile is saved by itself.
+struct TilesTogether {
+  uint16_t folder_id;
+  TileGridConfig* grid;
+  bool routes_changed;
+};
+static TilesTogether* g_together = nullptr;
 
 static void setPlaceGrid(bool stored_grid) {
   g_place_cols = stored_grid ? GRID_COLS : tilePlaceCols();
@@ -612,7 +623,8 @@ void WebAdminServer::handleGetTiles() {
     out += ",\"folder_pin\":\"";
     if (tile.type == TILE_FOLDER) {
       String folder_pin;
-      if (!web_admin_auth::storedSecretsHidden() &&
+      // Never to Home Assistant (web_admin_remote.h).
+      if (!web_admin_auth::storedSecretsHidden() && !server.remote() &&
           tileConfig.getFolderPin(getNavigateTargetId(tile), folder_pin)) {
         appendJsonEscaped(out, folder_pin);
       }
@@ -635,10 +647,17 @@ void WebAdminServer::handleGetTiles() {
     return;
   }
 
+  // filled=1: only the slots with a tile, each with its number ("index"). A
+  // page of six tiles is 5 KB then instead of 45.
+  const bool filled = server.arg("filled") == "1";
   String json = "[";
   for (uint8_t i = 0; i < TILES_PER_GRID; i++) {
-    if (i > 0) json += ",";
+    if (filled && grid.tiles[i].type == TILE_EMPTY) continue;
+    if (json.length() > 1) json += ",";
     appendTileJson(json, grid.tiles[i]);
+    if (!filled) continue;
+    json.remove(json.length() - 1);
+    json += ",\"index\":" + String(i) + "}";
   }
   json += "]";
 
@@ -687,7 +706,16 @@ void WebAdminServer::handleSaveTiles() {
     return;
   }
 
-  std::unique_ptr<TileGridConfig> grid(new (std::nothrow) TileGridConfig{});
+  if (g_together && folder_id != g_together->folder_id) {
+    server.send(400, "application/json", "{\"success\":false,\"error\":\"Invalid parameters\"}");
+    return;
+  }
+  std::unique_ptr<TileGridConfig> own_grid;
+  TileGridConfig* grid = g_together ? g_together->grid : nullptr;
+  if (!grid) {
+    own_grid.reset(new (std::nothrow) TileGridConfig{});
+    grid = own_grid.get();
+  }
   if (!grid) {
     server.send(500, "application/json", "{\"success\":false,\"error\":\"Out of memory\"}");
     return;
@@ -707,7 +735,7 @@ void WebAdminServer::handleSaveTiles() {
     *grid = screensaverConfig.tileGrid();
     // In the classic places a tile without one takes no room.
     screensaver_places::overlay(*grid, screensaver_layout ? grid_layout::active() : grid_layout::Layout::kClassic);
-  } else {
+  } else if (!g_together) {
     grid_loaded = classic_places ? tileConfig.loadFolderGridClassic(folder_id, *grid)
                                  : tileConfig.loadFolderGrid(folder_id, *grid);
     if (grid_loaded && classic_places) markClassicStorage(folder_id, *grid);
@@ -726,6 +754,13 @@ void WebAdminServer::handleSaveTiles() {
       (!screensaver_grid && !is_root) && previous_tile.type == TILE_BACK;
   const bool force_settings_tile = was_settings_tile;
   const bool force_back_tile = was_back_tile;
+
+  // A folder tile makes, renames or removes a page at once: not together with
+  // others, whose save may still be refused.
+  if (g_together && (previous_tile.type == TILE_FOLDER || type == TILE_FOLDER)) {
+    server.send(409, "application/json", "{\"success\":false,\"error\":\"A folder tile goes by itself\"}");
+    return;
+  }
 
   if (force_settings_tile) type = TILE_SETTINGS;
   if (force_back_tile) type = TILE_BACK;
@@ -917,11 +952,18 @@ void WebAdminServer::handleSaveTiles() {
       server.send(400, "application/json", "{\"success\":false,\"error\":\"Invalid layout\"}");
       return;
     }
-    if (!tile.layout_hidden && placementOverlaps(*grid, index, rect)) {
+    // Several tiles: looked at once all of them have their places.
+    if (!g_together && !tile.layout_hidden && placementOverlaps(*grid, index, rect)) {
       tile = previous_tile;
       server.send(409, "application/json", "{\"success\":false,\"error\":\"Tile overlaps\"}");
       return;
     }
+  }
+
+  if (g_together) {
+    g_together->routes_changed = g_together->routes_changed || tileChangeAffectsDynamicMqttRoutes(previous_tile, tile);
+    server.send(200, "application/json", "{\"success\":true}");
+    return;
   }
 
   // The visible folder shows the edit right away instead of after a quiet Web
@@ -1047,7 +1089,7 @@ void WebAdminServer::handleSaveTiles() {
                       : "false";
       response += ",\"folder_pin\":\"";
       String folder_pin;
-      if (!web_admin_auth::storedSecretsHidden() &&
+      if (!web_admin_auth::storedSecretsHidden() && !server.remote() &&
           tileConfig.getFolderPin(getNavigateTargetId(tile), folder_pin)) {
         appendJsonEscaped(response, folder_pin);
       }
@@ -1073,6 +1115,101 @@ void WebAdminServer::handleSaveTiles() {
     }
     server.send(500, "application/json", "{\"success\":false,\"error\":\"Save failed\"}");
   }
+}
+
+
+// POST /api/tiles/together, only from Home Assistant (web_admin_remote.cpp):
+// the forms of several tiles of one page, each as POST /api/tiles takes it.
+// One tile by itself costs a save of the whole page, 0.1 to 0.8 s (user
+// 2026-12-27: a page took minutes). They go into the page in memory one after
+// the other; the page is saved and drawn once, or, when one is refused, not at
+// all. Answers with the page's tiles, or with the refused one's number.
+void WebAdminServer::handleSaveTilesTogether() {
+  webAdminMarkActivity();
+  const String& forms = web_admin_remote::tileForms();
+  uint16_t folder_id = 0;
+  if (!forms.length() || !parseFolderIdArg(server, folder_id) || folder_id == TileConfig::kScreensaverGridStorageId ||
+      !tileConfig.folderExists(folder_id)) {
+    sendJsonError(server, 400, "Invalid parameters");
+    return;
+  }
+  std::unique_ptr<TileGridConfig> grid(new (std::nothrow) TileGridConfig{});
+  if (!grid) {
+    sendJsonError(server, 500, "Out of memory");
+    return;
+  }
+  const uint32_t begun_ms = millis();
+  if (!tileConfig.loadFolderGrid(folder_id, *grid)) {
+    sendJsonError(server, 500, "Folder load failed");
+    return;
+  }
+  const uint32_t loaded_ms = millis();
+  auto refuse = [&](int status, const char* error, size_t number) {
+    String json = "{\"success\":false,\"error\":\"";
+    appendJsonEscaped(json, error);
+    json += "\",\"tile\":" + String(static_cast<unsigned>(number)) + "}";
+    server.send(status, "application/json", json);
+  };
+  TilesTogether together{folder_id, grid.get(), false};
+  std::vector<size_t> slots;
+  for (int from = 0; from < static_cast<int>(forms.length());) {
+    int to = forms.indexOf('\n', from);
+    if (to < 0) to = forms.length();
+    const String form = forms.substring(from, to);
+    from = to + 1;
+    PsramBytes said;
+    size_t slot = 0;
+    g_together = &together;
+    const int status = server.part(form, said, [&]() {
+      slot = static_cast<size_t>(server.arg("index").toInt());
+      handleSaveTiles();
+    });
+    g_together = nullptr;
+    if (status == 200) {
+      slots.push_back(slot);
+      continue;
+    }
+    // After the line with the status and the type.
+    const char* text = reinterpret_cast<const char*>(said.data());
+    const char* json = text ? static_cast<const char*>(memchr(text, '\n', said.size())) : nullptr;
+    JsonDocument doc;
+    if (json) deserializeJson(doc, json + 1, said.size() - (json + 1 - text));
+    refuse(status, doc["error"] | "Save failed", slots.size());
+    return;
+  }
+  for (size_t i = 0; i < slots.size(); ++i) {
+    const Tile& tile = grid->tiles[slots[i]];
+    TileRect rect{};
+    if (tile.type == TILE_EMPTY || tile.layout_hidden || !getTileRect(tile, rect)) continue;
+    if (placementOverlaps(*grid, slots[i], rect)) {
+      refuse(409, "Tile overlaps", i);
+      return;
+    }
+  }
+  const uint32_t checked_ms = millis();
+  if (!tileConfig.saveFolderGrid(folder_id, *grid)) {
+    sendJsonError(server, 500, "Save failed");
+    return;
+  }
+  const uint32_t saved_ms = millis();
+  // As after a single one (handleSaveTiles).
+  if (together.routes_changed) mqttRequestDynamicSlotsReload(5000);
+  entity_search::scheduleTilesReport();
+  tiles_invalidate_folder_only(folder_id);
+  if (tileConfig.getActiveFolderId() == folder_id && !(!powerManager.isInSleep() && tiles_show_active_layout_now())) {
+    tiles_request_reload_if_loaded(GridType::TAB0);
+  }
+  grid.reset();
+  const uint32_t shown_ms = millis();
+  server.arguments("filled=1&folder=" + String(folder_id));
+  handleGetTiles();
+  char took[112];
+  snprintf(took, sizeof(took), "%u tiles: read=%lu apply=%lu save=%lu show=%lu answer=%lu ms",
+           static_cast<unsigned>(slots.size()), static_cast<unsigned long>(loaded_ms - begun_ms),
+           static_cast<unsigned long>(checked_ms - loaded_ms), static_cast<unsigned long>(saved_ms - checked_ms),
+           static_cast<unsigned long>(shown_ms - saved_ms), static_cast<unsigned long>(millis() - shown_ms));
+  Serial.printf("[WebAdmin] Folder %u: %s\n", static_cast<unsigned>(folder_id), took);
+  web_admin_remote::noteTimes(took);
 }
 
 
@@ -1191,6 +1328,125 @@ void WebAdminServer::handleReorderTiles() {
                 static_cast<unsigned long>(saved_ms - save_started_ms));
 }
 
+void WebAdminServer::handleMoveTile() {
+  // folder, index: the tile. to: the page it goes to. col, row: its place
+  // there. The tile stays the same one: its stable ID (Home Assistant's View
+  // names it), colors, entities, options and the page behind a folder tile go
+  // with it. Copying and pasting makes another tile.
+  webAdminMarkActivity();
+  uint16_t folder_id = 0;
+  const long to_raw = server.hasArg("to") ? server.arg("to").toInt() : -1;
+  if (!parseFolderIdArg(server, folder_id) || !tileConfig.folderExists(folder_id) || to_raw < 0 || to_raw > UINT16_MAX ||
+      !tileConfig.folderExists(static_cast<uint16_t>(to_raw))) {
+    sendJsonError(server, 404, "Folder not found");
+    return;
+  }
+  const uint16_t to_id = static_cast<uint16_t>(to_raw);
+  const int index = server.hasArg("index") ? server.arg("index").toInt() : -1;
+  if (index < 0 || index >= static_cast<int>(TILES_PER_GRID)) {
+    sendJsonError(server, 400, "Invalid parameters");
+    return;
+  }
+  const bool same = to_id == folder_id;
+  std::unique_ptr<TileGridConfig> from(new (std::nothrow) TileGridConfig{});
+  std::unique_ptr<TileGridConfig> other(same ? nullptr : new (std::nothrow) TileGridConfig{});
+  if (!from || (!same && !other)) {
+    sendJsonError(server, 500, "No memory");
+    return;
+  }
+  if (!tileConfig.loadFolderGrid(folder_id, *from) || (!same && !tileConfig.loadFolderGrid(to_id, *other))) {
+    sendJsonError(server, 500, "Folder load failed");
+    return;
+  }
+  setPlaceGrid(false);
+  TileGridConfig& target = same ? *from : *other;
+  const Tile moving = from->tiles[index];
+  if (moving.type == TILE_EMPTY) {
+    sendJsonError(server, 404, "No tile there");
+    return;
+  }
+  if (!same && (moving.type == TILE_SETTINGS || moving.type == TILE_BACK)) {
+    sendJsonError(server, 400, moving.type == TILE_SETTINGS ? "Settings tile only allowed in Home"
+                                                            : "Back tile stays on its page");
+    return;
+  }
+  const uint16_t page = moving.type == TILE_FOLDER ? getNavigateTargetId(moving) : 0;
+  if (page && grid_layout::head_bar() && tile_layouts::page_number(page) > 0) {
+    sendJsonError(server, 409, "A page of the head bar has no tile");
+    return;
+  }
+  // A page never ends up inside itself, out of reach.
+  for (uint16_t above = to_id, steps = 0; page && !same && steps < 64; ++steps) {
+    if (above == page) {
+      sendJsonError(server, 409, "A page cannot go into itself");
+      return;
+    }
+    if (above == TileConfig::rootFolderId()) break;
+    above = tileConfig.getFolderParent(above);
+  }
+  int slot = same ? index : -1;
+  for (size_t i = 0; slot < 0 && i < TILES_PER_GRID; ++i) {
+    if (target.tiles[i].type == TILE_EMPTY) slot = static_cast<int>(i);
+  }
+  if (slot < 0) {
+    sendJsonError(server, 409, "No room for another tile");
+    return;
+  }
+  const float col = server.hasArg("col") ? server.arg("col").toFloat() : moving.col;
+  const float row = server.hasArg("row") ? server.arg("row").toFloat() : moving.row;
+  TileRect rect{};
+  if (!tile_geometry::half_step(col) || !tile_geometry::half_step(row) ||
+      !buildTileRect(col, row, moving.span_w, moving.span_h, rect)) {
+    sendJsonError(server, 400, "Unsupported tile size");
+    return;
+  }
+  if (placementOverlaps(target, static_cast<size_t>(slot), rect)) {
+    sendJsonError(server, 409, "Tile overlaps");
+    return;
+  }
+  Tile& placed = target.tiles[slot];
+  placed = moving;
+  placed.col = col;
+  placed.row = row;
+  placed.layout_hidden = false;
+
+  // The new place first: a write that fails leaves the tile where it was.
+  const bool awake = !powerManager.isInSleep();
+  const bool shown_target = awake && tileConfig.previewActiveFolderGrid(to_id, target) && tiles_show_active_layout_now();
+  if (!tileConfig.saveFolderGrid(to_id, target)) {
+    if (shown_target && tileConfig.setActiveFolder(to_id)) tiles_request_reload(GridType::TAB0);
+    sendJsonError(server, 500, "Save failed");
+    return;
+  }
+  bool shown_source = false;
+  if (!same) {
+    from->tiles[index] = Tile();
+    clearEmptyTileFields(from->tiles[index]);
+    shown_source = awake && tileConfig.previewActiveFolderGrid(folder_id, *from) && tiles_show_active_layout_now();
+    if (!tileConfig.saveFolderGrid(folder_id, *from) || (page && !tileConfig.setFolderParent(page, to_id))) {
+      // Back: never the same tile on two pages.
+      target.tiles[slot] = Tile();
+      clearEmptyTileFields(target.tiles[slot]);
+      from->tiles[index] = moving;
+      tileConfig.saveFolderGrid(to_id, target);
+      tileConfig.saveFolderGrid(folder_id, *from);
+      tiles_request_reload_all();
+      sendJsonError(server, 500, "Save failed");
+      return;
+    }
+    tiles_invalidate_folder_only(folder_id);
+    if (!shown_source && tileConfig.getActiveFolderId() == folder_id) tiles_request_reload_if_loaded(GridType::TAB0);
+    mqttRequestDynamicSlotsReload(5000);
+    entity_search::scheduleTilesReport();
+  }
+  tiles_invalidate_folder_only(to_id);
+  if (!shown_target && tileConfig.getActiveFolderId() == to_id) tiles_request_reload_if_loaded(GridType::TAB0);
+  if (page) tiles_rebuild_heads(awake);
+  Serial.printf("[WebAdmin] Tile moved: folder %u[%d] -> %u[%d]\n", static_cast<unsigned>(folder_id), index,
+                static_cast<unsigned>(to_id), slot);
+  server.send(200, "application/json", String("{\"success\":true,\"index\":") + String(slot) + "}");
+}
+
 void WebAdminServer::handleGetSensorValues() {
   webAdminMarkActivity();
   const HaBridgeConfigData& ha = haBridgeConfig.get();
@@ -1297,8 +1553,9 @@ void WebAdminServer::handleGetSensorValues() {
 
   // Weather and media previews draw what their tiles draw: the cached payload
   // of each configured entity, else the retained bridge value, without the
-  // hourly forecast (popup only) and the embedded artwork, which the preview
-  // loads from its URL like the device without data.
+  // hourly forecast (a tile of hours gets the few it shows as "hours") and the
+  // embedded artwork, which the preview loads from its URL like the device
+  // without data.
   auto append_preview_payloads = [&](const char* key, const String& entities) {
     json += ",\"";
     json += key;
@@ -1311,11 +1568,18 @@ void WebAdminServer::handleGetSensorValues() {
       }
       payload.trim();
       if (!payload.length()) continue;
+      const String hours = strcmp(key, "weather_values") == 0
+          ? weather_hours::preview_member(payload.c_str(), static_cast<int>(payload.length())) : String();
       for (const char* heavy : {"forecast_hourly", "entity_picture_data"}) {
         int from = 0, to = 0;
         if (preview_payload::member_span(payload.c_str(), payload.length(), heavy, &from, &to)) {
           payload.remove(from, to - from);
         }
+      }
+      if (hours.length() && payload.endsWith("}")) {
+        payload.remove(payload.length() - 1);
+        payload += hours;
+        payload += "}";
       }
       if (!first) json += ',';
       first = false;

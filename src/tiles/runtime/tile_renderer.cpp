@@ -27,6 +27,8 @@
 #include "src/ui/shared/value_unit.h"
 #include "src/types/weather/tile_layout.h"
 #include "src/types/weather/weather_sensors.h"
+#include "src/types/weather/hourly.h"
+#include "src/tiles/runtime/tile_header.h"
 #include "src/types/climate/renderer.h"
 #include "src/types/binary_sensor/renderer.h"
 #include "src/types/switch/renderer.h"
@@ -337,10 +339,11 @@ ClimateState* tile_renderer_get_climate_states(GridType grid_type) {
     }
     return g_tab2_climate_states;
   }
-  if (!g_tab0_climate_states) {
-    g_tab0_climate_states = allocate_climate_states("TAB0");
-  }
-  return g_tab0_climate_states;
+  // A page brings its own (tile_renderer_use_tables()).
+  if (g_tab0_climate_states) return g_tab0_climate_states;
+  static ClimateState* own = nullptr;
+  if (!own) own = allocate_climate_states("TAB0");
+  return own;
 }
 
 static const TileGridConfig* g_build_grid = nullptr;
@@ -508,56 +511,28 @@ void reset_media_widgets(GridType grid_type) {
   clear_media_widgets(grid_type);
 }
 
-void tile_renderer_snapshot_tab0(TileWidgetCache* out) {
-  if (!out) return;
-  ClimateState* climate_states =
-      tile_renderer_get_climate_states(GridType::TAB0);
-  memcpy(out->sensors, g_tab0_sensors, sizeof(out->sensors));
-  memcpy(out->switches, g_tab0_switches, sizeof(out->switches));
-  memcpy(out->switch_states, g_tab0_switch_states,
-         sizeof(out->switch_states));
-  memcpy(out->climate, g_tab0_climate, sizeof(out->climate));
-  if (climate_states) {
-    memcpy(out->climate_states, climate_states, sizeof(out->climate_states));
-  } else {
-    for (ClimateState& state : out->climate_states) state = ClimateState{};
-  }
-  memcpy(out->covers, g_tab0_covers, sizeof(out->covers));
-  memcpy(out->cover_states, g_tab0_cover_states,
-         sizeof(out->cover_states));
-  memcpy(out->binary_sensors,
-         tile_renderer_get_binary_sensor_widgets(GridType::TAB0),
-         sizeof(out->binary_sensors));
-  memcpy(out->binary_sensor_states,
-         tile_renderer_get_binary_sensor_states(GridType::TAB0),
-         sizeof(out->binary_sensor_states));
-  memcpy(out->weather, g_tab0_weather, sizeof(out->weather));
-  memcpy(out->media, g_tab0_media, sizeof(out->media));
-}
-
-void tile_renderer_restore_tab0(const TileWidgetCache* in) {
-  if (!in) return;
+// Until 2026-12-31 the tables were copied: the shown page's into its cache and
+// the next one's out of it, 28 to 44 KB each way in PSRAM, and four times per
+// step of a page that is prepared (S3 "cache build": swaps=106 ms a page).
+TileWidgetCache* tile_renderer_use_tables(TileWidgetCache* tables) {
+  static TileWidgetCache* used = nullptr;
+  TileWidgetCache* const before = used;
+  if (tables == before || !g_renderer_storage) return before;
+  used = tables;
+  // What waits in the queues was meant for the tables that go.
   advance_switch_layout_generation(GridType::TAB0);
-  ClimateState* climate_states =
-      tile_renderer_get_climate_states(GridType::TAB0);
-  memcpy(g_tab0_sensors, in->sensors, sizeof(in->sensors));
-  memcpy(g_tab0_switches, in->switches, sizeof(in->switches));
-  memcpy(g_tab0_switch_states, in->switch_states,
-         sizeof(in->switch_states));
-  memcpy(g_tab0_climate, in->climate, sizeof(in->climate));
-  if (climate_states) {
-    memcpy(climate_states, in->climate_states, sizeof(in->climate_states));
-  }
-  memcpy(g_tab0_covers, in->covers, sizeof(in->covers));
-  memcpy(g_tab0_cover_states, in->cover_states,
-         sizeof(in->cover_states));
-  reset_binary_sensor_widgets(GridType::TAB0);
-  memcpy(tile_renderer_get_binary_sensor_widgets(GridType::TAB0),
-         in->binary_sensors, sizeof(in->binary_sensors));
-  memcpy(tile_renderer_get_binary_sensor_states(GridType::TAB0),
-         in->binary_sensor_states, sizeof(in->binary_sensor_states));
-  memcpy(g_tab0_weather, in->weather, sizeof(in->weather));
-  memcpy(g_tab0_media, in->media, sizeof(in->media));
+  TileRendererStorage& own = *g_renderer_storage;
+  g_tab0_sensors = tables ? tables->sensors : own.sensors[0];
+  g_tab0_switches = tables ? tables->switches : own.switches[0];
+  g_tab0_switch_states = tables ? tables->switch_states : own.switch_states[0];
+  g_tab0_climate = tables ? tables->climate : own.climate[0];
+  g_tab0_climate_states = tables ? tables->climate_states : nullptr;
+  g_tab0_covers = tables ? tables->covers : own.covers[0];
+  g_tab0_cover_states = tables ? tables->cover_states : own.cover_states[0];
+  g_tab0_weather = tables ? tables->weather : own.weather[0];
+  g_tab0_media = tables ? tables->media : own.media[0];
+  binary_sensor_use_tables(tables ? tables->binary_sensors : nullptr, tables ? tables->binary_sensor_states : nullptr);
+  return before;
 }
 
 /* === Thread-safe update queue (MQTT -> main loop) === */
@@ -566,6 +541,7 @@ struct SensorUpdate {
   uint8_t grid_index;
   String value;
   String unit;
+  uint32_t made_with;  // sensor_text_basis() as the unit was looked up
   bool valid;
 };
 
@@ -597,6 +573,16 @@ static uint8_t get_sensor_decimals(GridType grid_type, uint8_t grid_index) {
   if (grid_index >= TILES_PER_GRID) return 0xFF;
   const Tile* tile = tile_renderer_get_tile_config(grid_type, grid_index);
   return tile ? tile->sensor_decimals : 0xFF;
+}
+
+// Beside the state itself, a Sensor tile's text depends on the units of the
+// Bridge, the tile's decimals and the language's decimal sign. Never 0.
+static uint32_t sensor_text_basis(uint8_t decimals) {
+  uint32_t basis = haBridgeConfig.unitsGeneration() * 256U + decimals;
+  for (const char* c = configManager.getConfig().language; *c; ++c) {
+    basis = basis * 31U + static_cast<uint8_t>(*c);
+  }
+  return basis ? basis : 1U;
 }
 
 static uint32_t fnv1a_hash(const char* data) {
@@ -670,6 +656,7 @@ void queue_sensor_tile_update(GridType grid_type, uint8_t grid_index, const char
         pending.grid_index == grid_index) {
       pending.value = String(value);
       pending.unit = unit ? String(unit) : "";
+      pending.made_with = sensor_text_basis(get_sensor_decimals(grid_type, grid_index));
       return;
     }
     idx = (idx + 1) % QUEUE_SIZE;
@@ -692,6 +679,7 @@ void queue_sensor_tile_update(GridType grid_type, uint8_t grid_index, const char
   g_update_queue[g_queue_head].grid_index = grid_index;
   g_update_queue[g_queue_head].value = String(value);
   g_update_queue[g_queue_head].unit = unit ? String(unit) : "";
+  g_update_queue[g_queue_head].made_with = sensor_text_basis(get_sensor_decimals(grid_type, grid_index));
   g_update_queue[g_queue_head].valid = true;
 
   g_queue_head = next_head;
@@ -712,6 +700,11 @@ void process_sensor_update_queue(uint8_t max_updates) {
     if (upd.valid) {
       update_sensor_tile_value(upd.grid_type, upd.grid_index, upd.value.c_str(),
                               upd.unit.length() > 0 ? upd.unit.c_str() : nullptr);
+      SensorTileWidgets& widgets = tile_renderer_get_sensor_widgets(upd.grid_type)[upd.grid_index];
+      if (widgets.value_label) {
+        widgets.shown_hash = fnv1a_hash(upd.value.c_str());
+        widgets.shown_with = upd.made_with;
+      }
       upd.valid = false;
       ++processed;
     }
@@ -727,6 +720,7 @@ struct SwitchUpdate {
   String entity_id;
   String payload;
   SwitchState parsed_state;
+  uint32_t payload_hash = 0;
   uint32_t layout_generation = 0;
   bool require_entity_match = false;
   bool parsed = false;
@@ -1972,6 +1966,7 @@ void process_switch_update_queue(uint8_t max_updates) {
 
     if (upd.grid_indices != 0 && !upd.parsed) {
       upd.parsed_state = parse_switch_payload(upd.payload.c_str());
+      upd.payload_hash = fnv1a_hash(upd.payload.c_str());
       upd.parsed = true;
       if (!switch_state_has_update(upd.parsed_state)) {
         upd.grid_indices = 0;
@@ -1998,6 +1993,9 @@ void process_switch_update_queue(uint8_t max_updates) {
       }
 
       apply_switch_tile_state(upd.grid_type, grid_index, upd.parsed_state);
+      SwitchTileWidgets& widgets = tile_renderer_get_switch_widgets(upd.grid_type)[grid_index];
+      widgets.applied_hash = upd.payload_hash;
+      widgets.applied = tile_renderer_get_switch_states(upd.grid_type)[grid_index];
       ++processed;
       if (max_updates != 0 && processed >= max_updates &&
           upd.grid_indices != 0) {
@@ -2508,7 +2506,7 @@ static lv_coord_t weather_condition_room(lv_coord_t inner_w, lv_coord_t gap,
   lv_point_t temp_size{};
   lv_point_t sep_size{};
   lv_text_get_size(&temp_size, temp ? temp : "", font, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
-  lv_text_get_size(&sep_size, "|", font, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+  lv_text_get_size(&sep_size, weather_tile::kValueSeparator, font, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
   return inner_w - temp_size.x - sep_size.x - 2 * gap;
 }
 
@@ -2523,6 +2521,37 @@ struct WeatherUpdate {
 static const uint8_t WEATHER_QUEUE_SIZE = 16;
 static WeatherUpdate g_weather_queue[WEATHER_QUEUE_SIZE];
 static uint32_t g_weather_overflow_count = 0;
+
+// What a Weather tile shows beside its payload: today's date and day or night
+// (the forecast's day names and the night icons), the hour under a forecast by
+// hours.
+struct WeatherMoment {
+  String today_date;
+  bool has_today = false;
+  weather_icons::SunTimes sun;
+  bool night = false;
+  bool hours = false;
+  char this_day[11] = "";
+  int this_hour = 0;
+};
+
+static WeatherMoment weather_moment(const Tile& tile, const char* payload) {
+  WeatherMoment moment;
+  moment.has_today = get_local_today_date(moment.today_date);
+  weather_icons::parse_sun(payload, moment.sun);
+  moment.night = weather_icons::night_now(moment.sun);
+  moment.hours = weatherForecastHours(tile);
+  if (moment.hours) weather_hours::now(moment.this_day, moment.this_hour);
+  return moment;
+}
+
+static uint32_t weather_state_hash(const Tile& tile, const WeatherMoment& moment, uint32_t payload_hash) {
+  return weather_sensors::mix_hash(
+      tile.weather_temperature_sensor, tile.weather_humidity_sensor,
+      payload_hash ^ (fnv1a_hash(moment.today_date.c_str()) * 31U) ^ (moment.night ? 0x9E3779B9U : 0U) ^
+          // The next hours move on with the clock.
+          (moment.hours ? 0x85EBCA6BU * static_cast<uint32_t>(moment.this_hour + 1) : 0U));
+}
 
 static void update_weather_tile_state(GridType grid_type, uint8_t grid_index, const char* payload) {
   if (grid_index >= TILES_PER_GRID || !payload) return;
@@ -2550,14 +2579,15 @@ static void update_weather_tile_state(GridType grid_type, uint8_t grid_index, co
   // night icons change with them under the same payload. With all of them
   // in the hash a restored folder keeps its weather as drawn (V2 b597: the
   // full re-render on every turn to Home).
-  String today_date;
-  const bool has_today = get_local_today_date(today_date);
-  weather_icons::SunTimes sun;
-  weather_icons::parse_sun(payload, sun);
-  const bool night = weather_icons::night_now(sun);
-  const uint32_t payload_hash = weather_sensors::mix_hash(
-      tile.weather_temperature_sensor, tile.weather_humidity_sensor,
-      fnv1a_hash(payload) ^ (fnv1a_hash(today_date.c_str()) * 31U) ^ (night ? 0x9E3779B9U : 0U));
+  const WeatherMoment moment = weather_moment(tile, payload);
+  const String& today_date = moment.today_date;
+  const bool has_today = moment.has_today;
+  const weather_icons::SunTimes& sun = moment.sun;
+  const bool night = moment.night;
+  const bool hours = moment.hours;
+  const char* const this_day = moment.this_day;
+  const int this_hour = moment.this_hour;
+  const uint32_t payload_hash = weather_state_hash(tile, moment, fnv1a_hash(payload));
   if (widgets.last_payload_hash == payload_hash) {
     return;
   }
@@ -2657,9 +2687,25 @@ static void update_weather_tile_state(GridType grid_type, uint8_t grid_index, co
   }
   const lv_coord_t card_h = tile_geometry::extent(
       tile.row, tile.span_h < 1 ? 1.0f : tile.span_h, GRID_CELL_H, GRID_GAP);
-  const uint8_t forecast_limit = weather_shows_forecast(card_h) ? weather_forecast_count(card_w) : 0;
+  const weather_rows::Rows rows = weather_forecast_rows(card_h, GRID_CELL_H);
+  const uint8_t forecast_limit = rows.shown ? weather_forecast_count(card_w, hours) : 0;
 
-  if (widgets.temp_label) {
+  if (widgets.state_font && widgets.temp_label) {
+    // In the head: "Fog \xC2\xB7 3.5 \xC2\xB0" "C", in a smaller font where it has to, and
+    // the temperature alone where even that is too long.
+    String line = temp_text;
+    if (has_condition_text) line = condition_text + " " + weather_tile::kValueSeparator + " " + temp_text;
+    const lv_font_t* font = tile_header::fitting_font(line.c_str(), widgets.state_width, widgets.state_font);
+    lv_point_t size{};
+    lv_text_get_size(&size, line.c_str(), font, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+    if (size.x > widgets.state_width) {
+      line = temp_text;
+      font = tile_header::fitting_font(line.c_str(), widgets.state_width, widgets.state_font);
+    }
+    lv_obj_set_style_text_font(widgets.temp_label, font, 0);
+    if (!tile.weather_humidity_sensor.length()) value_unit::show_text(widgets.temp_label, line);
+    else value_unit::show(widgets.temp_label, line, String());
+  } else if (widgets.temp_label) {
     // The temperature's unit a step smaller after it (value_unit.h); with
     // the humidity behind it the line keeps one size for both units.
     const bool own_unit = !tile.weather_humidity_sensor.length();
@@ -2689,7 +2735,7 @@ static void update_weather_tile_state(GridType grid_type, uint8_t grid_index, co
 
   if (widgets.condition_sep_label) {
     if (show_condition && temp_text != "--") {
-      lv_label_set_text(widgets.condition_sep_label, "|");
+      lv_label_set_text(widgets.condition_sep_label, weather_tile::kValueSeparator);
       lv_obj_clear_flag(widgets.condition_sep_label, LV_OBJ_FLAG_HIDDEN);
     } else {
       lv_label_set_text(widgets.condition_sep_label, "");
@@ -2728,8 +2774,43 @@ static void update_weather_tile_state(GridType grid_type, uint8_t grid_index, co
   String forecast_raw;
   bool has_forecast = false;
   String base_forecast_date = has_today ? today_date : "";
-  if (extract_json_array_field(json, "forecast", forecast_raw) && forecast_raw.indexOf('{') >= 0) {
+  // Hours as the service has them, each one, every third or every sixth; the
+  // days where it has none at all.
+  weather_hours::Hour next[WEATHER_FORECAST_MAX];
+  const uint8_t next_count = hours && forecast_limit > 0
+      ? weather_hours::next(payload, static_cast<int>(strlen(payload)), this_day, this_hour, next, forecast_limit) : 0;
+  const bool show_hours = next_count > 0;
+  if (!show_hours && extract_json_array_field(json, "forecast", forecast_raw) && forecast_raw.indexOf('{') >= 0) {
     has_forecast = true;
+  }
+
+  // The lower value's unit: a night's temperature, or the rain of an hour,
+  // its probability, or its amount from a service that has no probability.
+  String low_unit = format_weather_temp_unit(unit);
+  if (show_hours) {
+    const bool amounts = weather_hours::amounts_only(next, next_count);
+    String rain_unit = "%";
+    if (amounts) {
+      rain_unit = "";
+      extract_json_string_field(units_obj, "precipitation", rain_unit);
+      decode_basic_json_escapes(rain_unit);
+      if (!rain_unit.length()) rain_unit = "mm";
+    }
+    low_unit = String(weather_unit_gap()) + rain_unit;
+    for (uint8_t i = 0; i < next_count; ++i) {
+      const weather_hours::Hour& hour = next[i];
+      TileForecastSlot& slot = forecast_slots[i];
+      slot.has_data = true;
+      slot.day_text = weather_hours::label(hour.hour);
+      slot.icon_name = hour.icon.length() ? hour.icon : weather_icon_from_condition(hour.condition);
+      if (weather_icons::is_night(sun, hour.date, hour.hour * 60 + 30)) {
+        slot.icon_name = weather_icons::at_night(slot.icon_name);
+      }
+      slot.has_temp = hour.has_temp;
+      slot.temp = hour.temp;
+      slot.has_low = amounts ? hour.has_amount : hour.has_probability;
+      slot.low = amounts ? hour.amount : roundf(hour.probability);
+    }
   }
 
   if (has_forecast && forecast_limit > 0) {
@@ -2757,12 +2838,14 @@ static void update_weather_tile_state(GridType grid_type, uint8_t grid_index, co
       extract_json_string_field(obj, "icon", f_icon);
       String datetime;
       extract_json_string_field(obj, "date_local", f_date_local);
-      if (extract_json_string_field(obj, "datetime", datetime)) {
-        f_day = weekday_from_iso(datetime);
-        if (!f_date_local.length() && datetime.length() >= 10) {
-          f_date_local = datetime.substring(0, 10);
-        }
+      if (extract_json_string_field(obj, "datetime", datetime) &&
+          !f_date_local.length() && datetime.length() >= 10) {
+        f_date_local = datetime.substring(0, 10);
       }
+      // The day of the local date, as in the popup: datetime is UTC, and a
+      // service that starts its days at local midnight has the evening before
+      // there (#214, Wednesday stood twice).
+      if (f_date_local.length()) f_day = weekday_from_iso(f_date_local);
       if (!f_icon.length() && f_condition.length()) {
         f_icon = weather_icon_from_condition(f_condition);
       }
@@ -2808,7 +2891,9 @@ static void update_weather_tile_state(GridType grid_type, uint8_t grid_index, co
     }
 
     String day_text = slot.day_text;
-    if (i == 0 && (slot.has_data || display_date.length())) {
+    if (show_hours) {
+      // The hour as it is.
+    } else if (i == 0 && (slot.has_data || display_date.length())) {
       day_text = weather_today_tile_label();
     } else if (has_today && display_date.length() && display_date == today_date) {
       day_text = weather_today_tile_label();
@@ -2845,8 +2930,9 @@ static void update_weather_tile_state(GridType grid_type, uint8_t grid_index, co
       }
     }
     if (fw.temp_high_label) {
-      constexpr lv_coord_t kTileForecastTempTop = weather_tile::kForecastTempTop;
-      constexpr lv_coord_t kTileForecastLowTop = weather_tile::kForecastLowTop;
+      const lv_coord_t column_top = weather_tile::column_top(card_h, GRID_CELL_H);
+      const lv_coord_t high_top = rows.high - column_top;
+      const lv_coord_t low_top = rows.low - column_top;
       constexpr lv_coord_t kTileColContentW =
           WEATHER_FORECAST_COL_W -
           (2 * tile_layout::scale_480(20));
@@ -2858,7 +2944,7 @@ static void update_weather_tile_state(GridType grid_type, uint8_t grid_index, co
         lv_obj_set_style_text_color(fw.temp_high_label, forecast_active_color, 0);
         lv_obj_set_style_text_color(fw.temp_high_unit_label, forecast_active_color, 0);
         position_tile_value_unit_centered(fw.temp_high_label, fw.temp_high_unit_label,
-                                          kTileColCenterX, kTileForecastTempTop, kTileColContentW);
+                                          kTileColCenterX, high_top, kTileColContentW);
         lv_obj_clear_flag(fw.temp_high_label, LV_OBJ_FLAG_HIDDEN);
         lv_obj_clear_flag(fw.temp_high_unit_label, LV_OBJ_FLAG_HIDDEN);
       } else {
@@ -2867,11 +2953,11 @@ static void update_weather_tile_state(GridType grid_type, uint8_t grid_index, co
       }
       if (slot.has_data && slot.has_low) {
         lv_label_set_text(fw.temp_low_label, format_weather_temp_value(slot.low).c_str());
-        lv_label_set_text(fw.temp_low_unit_label, unit_text.c_str());
+        lv_label_set_text(fw.temp_low_unit_label, low_unit.c_str());
         lv_obj_set_style_text_color(fw.temp_low_label, forecast_active_color, 0);
         lv_obj_set_style_text_color(fw.temp_low_unit_label, forecast_active_color, 0);
         position_tile_value_unit_centered(fw.temp_low_label, fw.temp_low_unit_label,
-                                          kTileColCenterX, kTileForecastLowTop, kTileColContentW);
+                                          kTileColCenterX, low_top, kTileColContentW);
         lv_obj_clear_flag(fw.temp_low_label, LV_OBJ_FLAG_HIDDEN);
         lv_obj_clear_flag(fw.temp_low_unit_label, LV_OBJ_FLAG_HIDDEN);
       } else {
@@ -4770,6 +4856,55 @@ void queue_media_tile_update(GridType grid_type, uint8_t grid_index, const char*
   g_media_head = next_head;
 }
 
+// A slot with an update still waiting shows something older in a moment.
+template <typename Update>
+static bool waits_for_slot(const Update* queue, uint8_t size, uint8_t tail, uint8_t head, GridType grid_type,
+                           uint8_t grid_index) {
+  for (uint8_t i = tail; i != head; i = (i + 1) % size) {
+    if (queue[i].valid && queue[i].grid_type == grid_type && queue[i].grid_index == grid_index) return true;
+  }
+  return false;
+}
+
+bool tile_renderer_shows_payload(GridType grid_type, uint8_t index, const Tile& tile, const char* payload,
+                                 uint32_t payload_hash) {
+  if (index >= TILES_PER_GRID || !payload) return false;
+  switch (tile.type) {
+    case TILE_SENSOR: {
+      const SensorTileWidgets& widgets = tile_renderer_get_sensor_widgets(grid_type)[index];
+      return widgets.shown_with != 0 && widgets.shown_hash == payload_hash &&
+             widgets.shown_with == sensor_text_basis(get_sensor_decimals(grid_type, index)) &&
+             !waits_for_slot(g_update_queue, QUEUE_SIZE, g_queue_tail, g_queue_head, grid_type, index);
+    }
+    case TILE_SWITCH: {
+      const SwitchTileWidgets& widgets = tile_renderer_get_switch_widgets(grid_type)[index];
+      if (widgets.applied_hash == 0 || widgets.applied_hash != payload_hash ||
+          memcmp(&widgets.applied, &tile_renderer_get_switch_states(grid_type)[index], sizeof(SwitchState)) != 0) {
+        return false;
+      }
+      for (uint8_t i = g_switch_tail; i != g_switch_head; i = (i + 1) % SWITCH_QUEUE_SIZE) {
+        const SwitchUpdate& waiting = g_switch_queue[i];
+        if (waiting.valid && waiting.grid_type == grid_type && (waiting.grid_indices >> index & 1U)) return false;
+      }
+      return true;
+    }
+    case TILE_WEATHER: {
+      if (grid_type == GridType::SCREENSAVER) return false;
+      const WeatherTileWidgets& widgets = tile_renderer_get_weather_widgets(grid_type)[index];
+      return widgets.last_payload_hash != 0 &&
+             widgets.last_payload_hash == weather_state_hash(tile, weather_moment(tile, payload), payload_hash) &&
+             !waits_for_slot(g_weather_queue, WEATHER_QUEUE_SIZE, g_weather_tail, g_weather_head, grid_type, index);
+    }
+    case TILE_MEDIA: {
+      const MediaTileWidgets& widgets = tile_renderer_get_media_widgets(grid_type)[index];
+      return widgets.last_payload_hash != 0 && widgets.last_payload_hash == payload_hash &&
+             !waits_for_slot(g_media_queue, MEDIA_QUEUE_SIZE, g_media_tail, g_media_head, grid_type, index);
+    }
+    default:
+      return false;
+  }
+}
+
 static void process_media_state_updates(uint8_t max_updates) {
   uint8_t processed = 0;
   while (g_media_tail != g_media_head && (max_updates == 0 || processed < max_updates)) {
@@ -5484,6 +5619,7 @@ void update_sensor_tile_value(GridType grid_type, uint8_t grid_index, const char
   if (!value_label) {
     return;
   }
+  target[grid_index].shown_with = 0;
   // State colors follow the tile's surface (tile_surface, tile_icon_disc.h).
   const ui_theme::SurfaceScope surface = tile_surface::scope(value_label);
 

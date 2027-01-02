@@ -23,7 +23,10 @@
 //                        follow the design (0), light (1) or dark (2); bit 3:
 //                        with several entries the tile shows the one last
 //                        chosen in the popup (RAM only: the first after a
-//                        restart)
+//                        restart); bit 4: popup and full screen show a
+//                        picture at an interval, not the camera's video
+//   sensor_gauge_min     that interval, 3..60 s; 0 (a tile of v0.9.14b40):
+//                        the tile's
 // Over the direct link only; without it, at half height and until the first
 // picture arrives the tile shows its icon and title as before.
 namespace camera_picture {
@@ -35,6 +38,7 @@ constexpr uint8_t kTapFullScreen = 0x01;
 constexpr uint8_t kHeadLight = 0x02;
 constexpr uint8_t kHeadDark = 0x04;
 constexpr uint8_t kLastChosen = 0x08;
+constexpr uint8_t kLargePicture = 0x10;
 // The title's distance to the visible end of its pill (480 scale; user
 // 2026-12-11: a little more than 12 after the last letter or the dots).
 constexpr int kTitlePad = 16;
@@ -69,6 +73,17 @@ inline uint8_t transparency(const Tile& tile) {
 inline bool tap_full_screen(const Tile& tile) {
   return tile.type == TILE_CAMERA && (tile.key_modifier & kTapFullScreen) &&
          (is_camera(tile.sensor_entity) || is_image(tile.sensor_entity));
+}
+
+// The seconds between two pictures in the popup and the full screen (#215: a
+// webcam one only looks at), 0 for the camera's video. An interval of its own,
+// whatever the tile shows (user 2026-12-30).
+inline uint8_t large_picture_every(const Tile& tile) {
+  if (tile.type != TILE_CAMERA || !(tile.key_modifier & kLargePicture)) return 0;
+  if (tile.sensor_gauge_min >= bridge_images::kEveryMin && tile.sensor_gauge_min <= bridge_images::kEveryMax) {
+    return static_cast<uint8_t>(tile.sensor_gauge_min);
+  }
+  return live(tile) ? bridge_images::kEveryDefault : every(tile);
 }
 
 inline bool last_chosen(const Tile& tile) { return (tile.key_modifier & kLastChosen) != 0; }

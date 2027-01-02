@@ -65,6 +65,7 @@ static bool persisted_config_equal(const DeviceConfig& a,
          a.head_messages == b.head_messages &&
          a.head_timers == b.head_timers &&
          a.head_mic_dot == b.head_mic_dot &&
+         a.swipes == b.swipes &&
          strcmp(a.radar_source, b.radar_source) == 0 &&
          strcmp(a.head_title, b.head_title) == 0 &&
          strcmp(a.head_icon, b.head_icon) == 0 &&
@@ -85,6 +86,7 @@ static bool persisted_config_equal(const DeviceConfig& a,
          a.popup_close_seconds == b.popup_close_seconds &&
          night_mode::same(a.night, b.night) &&
          a.page_slide == b.page_slide &&
+         a.ha_setup == b.ha_setup &&
          a.auto_sleep_battery_enabled == b.auto_sleep_battery_enabled &&
          a.auto_sleep_battery_seconds == b.auto_sleep_battery_seconds &&
          a.status_time_font_size == b.status_time_font_size &&
@@ -95,9 +97,6 @@ static bool persisted_config_equal(const DeviceConfig& a,
          a.settings_parked == b.settings_parked &&
          a.settings_swipe_enabled == b.settings_swipe_enabled &&
          a.settings_reveal_edge == b.settings_reveal_edge &&
-         a.home_swipe_edge == b.home_swipe_edge &&
-         a.back_swipe_edge == b.back_swipe_edge &&
-         a.screensaver_swipe_edge == b.screensaver_swipe_edge &&
          memcmp(a.settings_pin_salt, b.settings_pin_salt,
                 sizeof(a.settings_pin_salt)) == 0 &&
          memcmp(a.settings_pin_hash, b.settings_pin_hash,
@@ -275,6 +274,7 @@ ConfigManager::ConfigManager() {
   config.head_messages = true;
   config.head_timers = true;
   config.head_mic_dot = true;
+  config.swipes = true;
   config.theme = 0;
   config.theme_auto_last = 0;
   config.display_rotated_180 = false;
@@ -295,7 +295,8 @@ ConfigManager::ConfigManager() {
   config.popup_close_enabled = false;
   config.popup_close_seconds = 60;
   config.night = night_mode::kDefaults;
-  config.page_slide = false;
+  config.page_slide = true;
+  config.ha_setup = false;
   config.auto_sleep_battery_enabled = config.auto_sleep_enabled;
   config.auto_sleep_battery_seconds = config.auto_sleep_seconds;
   config.status_time_font_size = 48;
@@ -305,13 +306,8 @@ ConfigManager::ConfigManager() {
   config.settings_pin_enabled = false;
   config.settings_tile_hidden = false;
   config.settings_parked = 0;
-  // New panels (user 2026-10-11): Settings from the top, Home from the
-  // bottom (swipe_gestures.h).
   config.settings_swipe_enabled = true;
   config.settings_reveal_edge = swipe_gestures::kDefaultSettingsEdge;
-  config.home_swipe_edge = swipe_gestures::kDefaultHomeEdge;
-  config.back_swipe_edge = swipe_gestures::kEdgeOff;
-  config.screensaver_swipe_edge = swipe_gestures::kEdgeOff;
   clear_settings_tile_snapshot(config);
 }
 
@@ -320,7 +316,7 @@ static uint8_t normalize_display_brightness(uint8_t brightness) {
       Device::kConfiguredBrightnessPercentMin);
   if (brightness >= configured_min) return brightness;
 #if defined(DEVICE_WAVESHARE_TOUCH_LCD_10_1) || \
-    defined(DEVICE_WAVESHARE_4B)
+    defined(DEVICE_WAVESHARE_4B) || defined(DEVICE_AVATTO_HA_XS01)
   // Preserve raw 0 for the low-level sleep/restart paths only. Persisted
   // normal brightness must remain at the exact panel's measured visible floor.
   return configured_min;
@@ -435,6 +431,7 @@ bool ConfigManager::load() {
   config.head_messages = prefs.getBool("head_messages", true);
   config.head_timers = prefs.getBool("head_timers", true);
   config.head_mic_dot = prefs.getBool("head_mic_dot", true);
+  config.swipes = prefs.getBool("swipes", true);
   config.radar_source[0] = '\0';
   if (prefs.isKey("radar_source")) prefs.getString("radar_source", config.radar_source, sizeof(config.radar_source));
   config.head_title[0] = '\0';
@@ -493,7 +490,8 @@ bool ConfigManager::load() {
   config.night.touch_pct = prefs.getUChar("night_touch", night_mode::kDefaults.touch_pct);
   config.night.after_seconds = prefs.getUShort("night_after", night_mode::kDefaults.after_seconds);
   config.night = normalized_night(config.night);
-  config.page_slide = prefs.getBool("page_follow", false);
+  config.page_slide = prefs.getBool("page_follow", true);
+  config.ha_setup = prefs.getBool("ha_setup", false);
   config.auto_sleep_battery_enabled = prefs.isKey("sleep_bat_en")
                                       ? prefs.getBool("sleep_bat_en", config.auto_sleep_enabled)
                                       : config.auto_sleep_enabled;
@@ -578,11 +576,7 @@ bool ConfigManager::load() {
     }
   }
 
-  // The other edge swipes; one action per edge, Settings keeps its edge.
-  config.home_swipe_edge = prefs.getUChar("sw_home", swipe_gestures::kDefaultHomeEdge);
-  config.back_swipe_edge = prefs.getUChar("sw_back", swipe_gestures::kEdgeOff);
-  config.screensaver_swipe_edge = prefs.getUChar("sw_saver", swipe_gestures::kEdgeOff);
-  swipe_gestures::normalize(config);
+  if (config.settings_tile_hidden) config.settings_swipe_enabled = true;
 
   // Keep the access record binary compatible; long titles use an optional key.
   auto& stored_snapshot = config.settings_tile_snapshot;
@@ -680,7 +674,6 @@ bool ConfigManager::save(const DeviceConfig& cfg) {
   if (normalized.settings_tile_hidden) {
     normalized.settings_swipe_enabled = true;
   }
-  swipe_gestures::normalize(normalized);
   if (!normalized.settings_pin_enabled ||
       !pin_access::credentialIsSet(normalized.settings_pin_salt,
                                    normalized.settings_pin_hash)) {
@@ -784,6 +777,7 @@ bool ConfigManager::save(const DeviceConfig& cfg) {
   prefs.putBool("head_messages", normalized.head_messages);
   prefs.putBool("head_timers", normalized.head_timers);
   prefs.putBool("head_mic_dot", normalized.head_mic_dot);
+  prefs.putBool("swipes", normalized.swipes);
   prefs.putString("radar_source", normalized.radar_source);
   prefs.putString("head_title", normalized.head_title);
   prefs.putString("head_icon", normalized.head_icon);
@@ -806,6 +800,7 @@ bool ConfigManager::save(const DeviceConfig& cfg) {
   prefs.putUShort("popup_cl_sec", normalize_sleep_seconds(normalized.popup_close_seconds));
   put_night(prefs, normalized_night(normalized.night));
   prefs.putBool("page_follow", normalized.page_slide);
+  prefs.putBool("ha_setup", normalized.ha_setup);
   prefs.putBool("sleep_bat_en", normalized.auto_sleep_battery_enabled);
   prefs.putUShort("sleep_bat_sec", normalized.auto_sleep_battery_seconds);
   prefs.putUChar(STATUS_TIME_FONT_KEY,
@@ -818,9 +813,6 @@ bool ConfigManager::save(const DeviceConfig& cfg) {
       prefs.putBytes(SETTINGS_ACCESS_KEY, &settings_access,
                      sizeof(settings_access)) == sizeof(settings_access);
   pin_access::secureClear(&settings_access, sizeof(settings_access));
-  prefs.putUChar("sw_home", normalized.home_swipe_edge);
-  prefs.putUChar("sw_back", normalized.back_swipe_edge);
-  prefs.putUChar("sw_saver", normalized.screensaver_swipe_edge);
 
   const char* snapshot_title = normalized.settings_tile_snapshot.valid &&
       strlen(normalized.settings_tile_snapshot.title) >= 32
@@ -1069,9 +1061,7 @@ static bool saveHeadSwitch(bool& field, const char* key, bool enabled) {
 
 void ConfigManager::applySettingsParking(uint8_t layout) {
   config.settings_tile_hidden = layout < 3 && ((config.settings_parked >> layout) & 1);
-  // Parked: the swipe reaches Settings (swipe_gestures.h).
   if (config.settings_tile_hidden) config.settings_swipe_enabled = true;
-  swipe_gestures::normalize(config);
 }
 
 bool ConfigManager::saveHeadGear(bool enabled) { return saveHeadSwitch(config.head_gear, "head_gear", enabled); }
@@ -1092,7 +1082,11 @@ bool ConfigManager::saveHeadMicDot(bool enabled) {
   return saveHeadSwitch(config.head_mic_dot, "head_mic_dot", enabled);
 }
 
+bool ConfigManager::saveSwipes(bool enabled) { return saveHeadSwitch(config.swipes, "swipes", enabled); }
+
 bool ConfigManager::savePageSlide(bool enabled) { return saveHeadSwitch(config.page_slide, "page_follow", enabled); }
+
+bool ConfigManager::saveHaSetup(bool enabled) { return saveHeadSwitch(config.ha_setup, "ha_setup", enabled); }
 
 // At most size - 1 bytes, never cutting a UTF-8 character.
 static void copy_utf8(const String& src, char* dst, size_t size) {
@@ -1361,8 +1355,10 @@ void ConfigManager::clear() {
   config.head_messages = true;
   config.head_timers = true;
   config.head_mic_dot = true;
+  config.swipes = true;
   config.night = night_mode::kDefaults;
-  config.page_slide = false;
+  config.page_slide = true;
+  config.ha_setup = false;
   config.theme = 0;
   config.theme_auto_last = 0;
   config.display_rotated_180 = false;
@@ -1375,13 +1371,8 @@ void ConfigManager::clear() {
   config.settings_pin_enabled = false;
   config.settings_tile_hidden = false;
   config.settings_parked = 0;
-  // New panels (user 2026-10-11): Settings from the top, Home from the
-  // bottom (swipe_gestures.h).
   config.settings_swipe_enabled = true;
   config.settings_reveal_edge = swipe_gestures::kDefaultSettingsEdge;
-  config.home_swipe_edge = swipe_gestures::kDefaultHomeEdge;
-  config.back_swipe_edge = swipe_gestures::kEdgeOff;
-  config.screensaver_swipe_edge = swipe_gestures::kEdgeOff;
   pin_access::clearCredential(config.settings_pin_salt,
                               config.settings_pin_hash);
   clear_settings_tile_snapshot(config);
