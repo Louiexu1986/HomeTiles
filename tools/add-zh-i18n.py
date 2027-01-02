@@ -52,6 +52,15 @@ kstrings_zh = '\n'.join(zh_lines)
 def arr(items):
     return '{' + ', '.join(cstr(x) for x in items) + '}'
 
+def arr_3_3(items):
+    # Six-entry array split 3 + 3 across two lines, matching the upstream
+    # formatting that test-weather-sensor-overrides.mjs asserts for
+    # weather_tile_labels.
+    assert len(items) == 6, 'arr_3_3 expects 6 items'
+    first = ', '.join(cstr(x) for x in items[:3])
+    second = ', '.join(cstr(x) for x in items[3:])
+    return '{' + first + ',\n     ' + second + '}'
+
 def u8(v, comment):
     return '%d,  // %s' % (v, comment)
 
@@ -65,7 +74,7 @@ L.append('    ' + cstr(LOCALE['weather_today_button']) + ',')
 L.append('    ' + arr(LOCALE['weather_weekdays_short']) + ',')
 L.append('    ' + arr(LOCALE['weather_months_short']) + ',')
 L.append('    ' + arr(LOCALE['weather_conditions']) + ',')
-L.append('    ' + arr(LOCALE['weather_tile_labels']) + ',')
+L.append('    ' + arr_3_3(LOCALE['weather_tile_labels']) + ',')
 L.append('    ' + cstr(LOCALE['tile_type_climate']) + ',')
 L.append('    ' + cstr(LOCALE['climate_entity']) + ',')
 L.append('    ' + cstr(LOCALE['climate_target_temperature']) + ',')
